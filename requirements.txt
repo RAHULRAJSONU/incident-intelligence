@@ -1,0 +1,36 @@
+# Core Web Framework
+fastapi
+uvicorn
+
+# HTTP Client
+httpx
+
+# Database
+langchain-postgres
+sqlalchemy
+psycopg[binary]
+
+# LLM Integration
+langchain-groq
+langchain-core
+
+# Text Processing
+langchain-text-splitters
+
+# Embeddings
+sentence-transformers
+
+# Configuration & Validation
+pydantic
+pydantic-settings
+python-dotenv
+
+# Security & Auth
+pyjwt
+
+# Testing
+pytest
+pytest-asyncio
+
+# Optional Dependencies
+# jev  # Optional: for advanced intent classification (unofficial package)

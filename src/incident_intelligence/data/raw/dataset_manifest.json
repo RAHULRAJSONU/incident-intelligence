@@ -1,0 +1,28 @@
+{
+  "dataset_name": "Enterprise Incident Intelligence & Root Cause Analysis RAG Dataset",
+  "version": "1.0.0",
+  "schema_version": "1.0",
+  "generated_at": "2026-12-08T18:00:00Z",
+  "fictional_organization": "KestrelWorks Inc. (KestrelCloud Platform)",
+  "document_count": 24,
+  "document_category_counts": {
+    "postmortem": 8,
+    "runbook": 6,
+    "adr": 5,
+    "prd": 5
+  },
+  "query_count": 34,
+  "query_type_counts": {
+    "keyword": 9,
+    "semantic": 11,
+    "troubleshooting": 7,
+    "cross-document": 7
+  },
+  "files": [
+    "documents.json",
+    "evaluation_queries.json",
+    "dataset_manifest.json",
+    "README.md"
+  ],
+  "synthetic_data_declaration": "All documents, incidents, services, infrastructure identifiers, metrics, URLs (.invalid), and personnel names in this dataset are 100% synthetic and created solely for educational and retrieval-augmented generation (RAG) benchmarking purposes. No real customer data, secrets, credentials, PII, or proprietary company records are included."
+}

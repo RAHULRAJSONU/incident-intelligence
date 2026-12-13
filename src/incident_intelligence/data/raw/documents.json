@@ -1,0 +1,636 @@
+[
+  {
+    "id": "INC-1001",
+    "title": "Customer API latency spike and HikariCP exhaustion following v4.18.2 deployment",
+    "document_type": "postmortem",
+    "service": "customer-api",
+    "created_at": "2026-09-12",
+    "updated_at": "2026-09-14",
+    "severity": "SEV-1",
+    "status": "approved",
+    "author": "Maya Lin",
+    "tags": [
+      "latency",
+      "retry-amplification",
+      "connection-pool",
+      "hikaricp",
+      "readiness-probe",
+      "rollback"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1001",
+    "summary": "Deployment of customer-api v4.18.2 introduced an unindexed PostgreSQL lookup that triggered HikariCP connection pool saturation, gateway retry amplification, and cascading Kubernetes readiness probe failures.",
+    "content": "## Incident Summary\nOn September 12, 2026, between 14:18 UTC and 15:04 UTC, the customer-api service in cluster eks-prod-us-east-1a experienced a severe latency spike and partial availability outage. HTTP p99 response times climbed from 42 ms to 31,400 ms, and 38% of inbound REST API calls returned HTTP 503 Service Unavailable. The outage was triggered by release v4.18.2, which added an unindexed query path against PostgreSQL cluster aurora-pg-prod-core and interacted destructively with aggressive upstream retry policies in edge-gateway.\n\n## Customer Impact\nApproximately 19,400 B2B tenant API requests failed during the 46-minute window. Checkout profile hydration and tenant metadata lookups timed out for 142 enterprise storefronts. Webhook consumers experienced delayed customer verification callbacks, though no data corruption or silent writes occurred.\n\n## Detection\nPagerDuty alerted the primary SRE on-call at 14:21 UTC via Prometheus rule CustomerApiHighLatencyP99 and HikariPoolPendingConnectionsCritical. Grafana dashboards immediately showed hikaricp_connections_active pinned at the maximum pool size of 30 per pod while hikaricp_connections_pending surged past 420 queued threads.\n\n## Timeline\n- 14:15 UTC: CI/CD pipeline deployed customer-api v4.18.2 via Argo Rollouts to 24 pods.\n- 14:18 UTC: A newly added tenant audit lookup executed a full sequential scan on table customer_sessions (18.4 million rows).\n- 14:20 UTC: Average SQL duration rose to 1.9 seconds, exhausting HikariCP pools and raising SQLTransientConnectionException errors.\n- 14:22 UTC: edge-gateway observed 504 timeouts and executed Resilience4j retries (maxAttempts=5, fixed 50 ms delay without jitter), multiplying traffic by 4.6x.\n- 14:26 UTC: Kubernetes readiness probes at /actuator/health/readiness timed out because Spring Boot's DataSourceHealthIndicator blocked on acquiring a database connection, marking healthy pods NotReady and starving remaining replicas.\n- 14:35 UTC: On-call executed runbook RB-2001 and initiated kubectl rollout undo deployment/customer-api to v4.18.1.\n- 14:49 UTC: Pool saturation cleared after temporarily reducing edge-gateway retry budgets per RB-2006.\n- 15:04 UTC: Latency and error budgets stabilized; incident resolved.\n\n## Root Cause\nRelease v4.18.2 introduced a JPA query filtering on (tenant_uuid, session_state) without a corresponding composite B-tree index on aurora-pg-prod-core. Slow query execution held database connections open far longer than normal, leading to complete connection pool saturation across all customer-api pods.\n\n## Contributing Factors\n1. Retry amplification: edge-gateway violated ADR-3002 by retaining a legacy Resilience4j retry configuration with five synchronous attempts and zero jitter, flooding an already saturated backend.\n2. Probe coupling: Including the relational database health indicator in Kubernetes readiness probes caused kubelet to pull pods out of Envoy endpoints exactly when capacity was most needed.\n3. Missing load test gate: Pre-production staging held only 12,000 rows in customer_sessions, masking the sequential scan cost.\n\n## Resolution\nEngineers rolled back customer-api to v4.18.1, terminated long-running queries via pg_terminate_backend following RB-2001, and hot-patched edge-gateway to cap retries at two attempts with exponential backoff and jitter.\n\n## Corrective and Preventive Actions\n- Added concurrent composite index idx_customer_sessions_tenant_state on aurora-pg-prod-core.\n- Decoupled /actuator/health/readiness from downstream PostgreSQL checks in accordance with ADR-3002.\n- Enforced automated canary rollback gates on HikariCP pending connection metrics under PRD-4001.\n- Audited all Resilience4j retry configs across edge-gateway and billing-engine to eliminate unjittered retry storms.\n\n## Lessons Learned\nDatabase pool exhaustion rarely stays isolated in microservices architectures. Unbounded synchronous retries convert a localized slow query into systemic retry amplification, and coupling readiness probes to congested connection pools accelerates fleet-wide collapse."
+  },
+  {
+    "id": "INC-1002",
+    "title": "Order processor Kafka consumer lag and duplicate fulfillment events during rebalance storm",
+    "document_type": "postmortem",
+    "service": "order-processor",
+    "created_at": "2026-07-19",
+    "updated_at": "2026-07-22",
+    "severity": "SEV-1",
+    "status": "approved",
+    "author": "Kenji Takahashi",
+    "tags": [
+      "kafka",
+      "consumer-lag",
+      "rebalance",
+      "idempotency",
+      "postgresql",
+      "lock-contention"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre",
+      "data-platform"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1002",
+    "summary": "PostgreSQL row-lock contention slowed Kafka batch processing beyond max.poll.interval.ms, causing a rebalance storm on orders.events.v2, 1.84 million messages of consumer lag, and 4,200 duplicate fulfillment events.",
+    "content": "## Incident Summary\nOn July 19, 2026, from 08:40 UTC to 10:55 UTC, order-processor suffered severe Kafka consumer lag on topic orders.events.v2 (consumer group order-fulfillment-v2). Backlog depth peaked at 1,840,000 unprocessed events, delaying downstream shipment notifications by over two hours and emitting approximately 4,200 duplicate order-shipped events to merchant webhooks.\n\n## Customer Impact\nMerchants experienced delayed order confirmation statuses and duplicate fulfillment webhooks for high-volume batch imports. Downstream notification-dispatcher throttled outbound webhook deliveries to protect merchant endpoints, and manual reconciliation was required for 310 enterprise accounts.\n\n## Detection\nAlert KafkaConsumerGroupLagHigh fired at 08:47 UTC when kafka_consumergroup_lag exceeded 100,000 across 32 partitions. Logs in order-processor simultaneously showed repeated warnings: \"Member consumer-order-processor-14 leaving group due to poll interval exceeded\".\n\n## Timeline\n- 08:32 UTC: A scheduled enterprise ERP import triggered concurrent updates to shared merchant ledger rows in PostgreSQL.\n- 08:40 UTC: Queries executing SELECT ... FOR UPDATE on table order_ledgers blocked behind a 6-minute analytical migration lock, raising batch commit duration above max.poll.interval.ms (300,000 ms).\n- 08:45 UTC: Kafka coordinator evicted slow consumer instances, triggering eager RangeAssignor partition revocations across all 16 pods.\n- 08:52 UTC: Pods crashed mid-batch after writing to order_ledgers but before committing Kafka offsets, while Redis idempotency keys used a 15-minute TTL that expired before replayed partitions caught up.\n- 09:15 UTC: On-call engaged runbook RB-2002, terminated the blocking migration session in PostgreSQL, and reduced max.poll.records from 500 to 50.\n- 09:42 UTC: Rebalance loop ceased; consumer group stabilized and began draining backlog.\n- 10:55 UTC: Consumer lag returned to zero; duplicate events were audited via dead-letter queue orders.dlq.v2.\n\n## Root Cause\nSlow message processing caused by PostgreSQL lock contention pushed poll loop intervals past max.poll.interval.ms. Because the consumer group used eager rebalancing and lacked durable idempotency enforcement beyond a short-lived Redis SETNX cache, repeated partition reassignments reprocessed committed batches and emitted duplicate downstream events.\n\n## Contributing Factors\n1. Eager partition assignment: Using RangeAssignor instead of CooperativeStickyAssignor paused all 32 partitions during every member eviction.\n2. Ephemeral deduplication window: Redis idempotency keys (idemp:order:<event_id>) expired after 900 seconds, shorter than the two-hour backlog recovery window.\n3. Large poll batch size: Fetching 500 records per poll amplified worst-case PostgreSQL lock wait time per commit cycle.\n\n## Resolution\nEngineers killed the blocking database transaction, lowered max.poll.records to 50, temporarily scaled order-processor to 32 pods to match partition count, and switched to CooperativeStickyAssignor per RB-2002. Poison messages were isolated to orders.dlq.v2.\n\n## Corrective and Preventive Actions\n- Implemented ADR-3004: transactional outbox table plus persistent PostgreSQL unique constraint on processed_event_ids alongside Redis fast-path caching.\n- Configured CooperativeStickyAssignor and tuned max.poll.interval.ms=600000 with dedicated worker thread separation.\n- Built automated DLQ replay safeguards and lag dashboards specified in PRD-4002.\n\n## Lessons Learned\nShort-TTL Redis locks are insufficient for at-least-once Kafka delivery guarantees during prolonged consumer lag. Durable database deduplication and incremental cooperative rebalancing are mandatory for high-throughput event pipelines."
+  },
+  {
+    "id": "INC-1003",
+    "title": "Catalog service Redis cache stampede and origin database overload after synchronized TTL expiry",
+    "document_type": "postmortem",
+    "service": "catalog-cache-service",
+    "created_at": "2026-08-04",
+    "updated_at": "2026-08-06",
+    "severity": "SEV-2",
+    "status": "approved",
+    "author": "Priya Nair",
+    "tags": [
+      "redis",
+      "cache-stampede",
+      "thundering-herd",
+      "postgresql",
+      "graceful-degradation"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1003",
+    "summary": "Uniform 3600-second TTLs from a midnight bulk catalog sync caused simultaneous expiration of 180,000 SKU keys in Redis, triggering a thundering herd against aurora-pg-prod-core read replicas.",
+    "content": "## Incident Summary\nOn August 4, 2026, at 01:00 UTC, catalog-cache-service experienced a catastrophic cache miss spike from 2% to 94% within 20 seconds. Thousands of concurrent API requests bypassed Redis and hit the aurora-pg-prod-core read replica simultaneously, driving database CPU utilization to 99% and elevating catalog lookup latency from 8 ms to 4,200 ms for 34 minutes.\n\n## Customer Impact\nStorefront product detail pages and pricing endpoints returned intermittent HTTP 504 Gateway Timeout responses for 28 minutes. Checkout cart recalculations slowed noticeably, lowering conversion rates for North American and European merchants during early-morning batch traffic.\n\n## Detection\nPrometheus alert RedisCacheMissRatioSpike fired at 01:01 UTC alongside RDSReadReplicaCPUUtilizationCritical. Metrics showed redis_keyspace_misses_total jumping to 48,000/sec while catalog-cache-service logged repetitive cache population queries for identical hot SKUs.\n\n## Timeline\n- 00:00 UTC: Scheduled nightly catalog importer refreshed 180,000 keys (catalog:sku:*) with an identical static TTL of 3600 seconds.\n- 01:00 UTC: All 180,000 keys expired simultaneously; inbound traffic triggered parallel cache-aside misses for the top 400 bestselling SKUs.\n- 01:02 UTC: Duplicate SQL queries flooded aurora-pg-prod-core-ro-01, saturating IOPS and causing read replica lag to exceed 45 seconds.\n- 01:09 UTC: On-call activated runbook RB-2003, toggled feature flag catalog.degradation.stale-fallback=true, and temporarily shed unauthenticated crawler traffic at edge-gateway.\n- 01:18 UTC: Hot SKU keys were pre-warmed using randomized TTL jitter (3000–4200 seconds) via an emergency warm-up job.\n- 01:34 UTC: Read replica CPU dropped below 35% and cache hit ratio recovered to 98.4%.\n\n## Root Cause\nThe nightly bulk ingestion pipeline wrote all Redis entries with an unjittered 3600-second TTL, and catalog-cache-service lacked singleflight request coalescing. When the keys expired together, hundreds of threads concurrently queried PostgreSQL for identical rows—a classic distributed cache stampede.\n\n## Contributing Factors\n1. Missing stale-while-revalidate fallback: Even though Redis previously held valid pricing payloads, hard TTL deletion left no stale backup value available during origin degradation.\n2. Lack of request coalescing: Multiple virtual threads handling requests for the same SKU independently issued identical SQL queries rather than sharing a single in-flight future.\n3. Unbounded bot traffic: Search engine crawlers amplified requests for long-tail SKUs during peak miss recovery.\n\n## Resolution\nOn-call engineers enabled stale fallback mode per RB-2003, restored hot keys with randomized TTL jitter, and applied temporary edge rate limits on non-authenticated catalog queries.\n\n## Corrective and Preventive Actions\n- Implemented ADR-3003: probabilistic early expiration (XFetch), per-key singleflight coalescing, and secondary stale cache shadow keys (TTL + 15 minutes).\n- Added cache jitter enforcement in the nightly importer CI test suite.\n- Delivered X-Data-Freshness: stale graceful degradation telemetry and circuit-breaker integration specified in PRD-4003.\n\n## Lessons Learned\nUniform TTLs turn scheduled batch jobs into delayed traffic bombs. High-read services must combine jittered expiration, request coalescing, and stale-while-revalidate semantics so origin databases survive cache cold-spots."
+  },
+  {
+    "id": "INC-1004",
+    "title": "JVM heap OOMKilled crash loop in billing-engine from pinned virtual threads and ThreadLocal leak",
+    "document_type": "postmortem",
+    "service": "billing-engine",
+    "created_at": "2026-10-03",
+    "updated_at": "2026-10-06",
+    "severity": "SEV-1",
+    "status": "approved",
+    "author": "Marcus Vance",
+    "tags": [
+      "java-21",
+      "virtual-threads",
+      "oomkilled",
+      "jvm-heap",
+      "cpu-throttling",
+      "threadlocal"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1004",
+    "summary": "Enabling Java 21 virtual threads exposed a ThreadLocal buffer leak and synchronized carrier-thread pinning in billing-engine, compounded by Kubernetes CFS CPU throttling that starved G1GC.",
+    "content": "## Incident Summary\nOn October 3, 2026, between 16:05 UTC and 17:42 UTC, billing-engine pods entered an Exit Code 137 (OOMKilled) crash loop in eks-prod-us-east-1a. Monthly invoice generation stalled for 97 minutes, and synchronous invoice preview APIs failed with HTTP 502 Bad Gateway. The outage occurred two days after enabling spring.threads.virtual.enabled=true across the billing cluster.\n\n## Customer Impact\nApproximately 6,800 automated subscription renewals were delayed, and 1,120 billing administrators could not download PDF invoices. No double-billing occurred because ledger writes remained protected by database idempotency constraints.\n\n## Detection\nKubernetes alert KubePodCrashLooping fired at 16:09 UTC alongside JVMOldGenHeapHigh. Prometheus showed jvm_memory_used_bytes{area=\"heap\"} climbing linearly to the 4 GiB container memory ceiling every 11 minutes, while container_cpu_cfs_throttled_periods_total exceeded 68%.\n\n## Timeline\n- 15:55 UTC: Monthly billing cron batch initiated 140,000 parallel PDF invoice render tasks.\n- 16:05 UTC: First three billing-engine pods terminated with OOMKilled (Exit Code 137).\n- 16:14 UTC: On-call ran RB-2004 diagnostics, capturing a heap dump via jcmd GC.heap_dump and a 60-second Java Flight Recorder (JFR) trace.\n- 16:28 UTC: Heap histogram revealed 2.9 GiB retained by java.lang.VirtualThread instances holding ThreadLocal<DecimalFormatCache> 64 KB byte buffers.\n- 16:33 UTC: JFR trace also recorded 920 jdk.VirtualThreadPinned events per second inside a legacy synchronized block wrapping PDF template I/O, starving carrier platform threads.\n- 16:45 UTC: Engineers disabled spring.threads.virtual.enabled=false via ConfigMap override, raised pod CPU limits from 1000m to 4000m, and rolled pods.\n- 17:42 UTC: Deferred invoice queue drained and pod memory stabilized at 1.4 GiB.\n\n## Root Cause\nBecause Java 21 creates a distinct non-pooled virtual thread per task rather than reusing fixed worker threads, legacy ThreadLocal caches previously bounded by a 200-thread pool grew unbounded across hundreds of thousands of concurrent virtual threads. Compounding this, synchronized blocks around blocking I/O pinned carrier threads, while tight Kubernetes CFS CPU limits throttled G1GC concurrent marking threads until Old Gen overflowed.\n\n## Contributing Factors\n1. Violation of ADR-3001: The invoice renderer module was migrated to virtual threads without replacing ThreadLocal with ScopedValue or auditing synchronized monitors.\n2. Restrictive CPU quota: Pod spec retained limits.cpu: 1000m, causing severe Linux CFS bandwidth throttling during G1GC evacuation pauses.\n3. Missing JFR pinning alerts: Pre-production synthetic tests lacked continuous jdk.VirtualThreadPinned telemetry.\n\n## Resolution\nEngineers temporarily reverted virtual threads via configuration, increased CPU limits to eliminate GC throttling per RB-2004, and subsequently deployed a hotfix replacing synchronized with ReentrantLock and ThreadLocal with a shared stateless formatter.\n\n## Corrective and Preventive Actions\n- Enforced ADR-3001 static analysis checks (SpotBugs/ErrorProne) banning non-trivial ThreadLocal allocations in virtual-thread services.\n- Updated Helm charts to remove tight CPU limits on JVM workloads per RB-2004.\n- Delivered continuous JFR pinning alerts under PRD-4004.\n\n## Lessons Learned\nVirtual threads fundamentally alter ThreadLocal cardinality assumptions. Treating virtual threads as drop-in replacements for pooled platform threads without auditing locking and thread-scoped memory risks both carrier starvation and rapid heap exhaustion."
+  },
+  {
+    "id": "INC-1005",
+    "title": "Global API 401 outage from OAuth2 JWKS key rotation mismatch and NTP clock skew",
+    "document_type": "postmortem",
+    "service": "auth-token-service",
+    "created_at": "2026-05-22",
+    "updated_at": "2026-05-25",
+    "severity": "SEV-1",
+    "status": "approved",
+    "author": "Elena Rostova",
+    "tags": [
+      "oauth2",
+      "jwt",
+      "jwks",
+      "authentication",
+      "clock-skew",
+      "cache-stampede"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre",
+      "security"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1005",
+    "summary": "Premature removal of an active RSA signing key during KMS rotation combined with stale gateway JWKS caching and +95s NTP drift triggered global HTTP 401 authentication failures.",
+    "content": "## Incident Summary\nOn May 22, 2026, from 11:12 UTC to 11:51 UTC, external and internal API calls authenticated via OAuth2 Bearer JWT tokens experienced a 74% failure rate with HTTP 401 Unauthorized responses. The incident was caused by an automated AWS KMS signing key rotation in auth-token-service that bypassed the mandatory 24-hour dual-key overlap window defined in ADR-3005.\n\n## Customer Impact\nTenant integrations, web dashboards, and mobile SDKs could not authenticate requests across all regions for 39 minutes. Approximately 410,000 API calls were rejected with error codes JWT_ERR_INVALID_SIGNATURE or JWT_ERR_EXPIRED.\n\n## Detection\nAlert EdgeGatewayAuth401Burst fired at 11:14 UTC. Simultaneously, customers reported sudden token rejections in support channels, and Prometheus showed auth_jwt_verification_failures_total spiking to 14,500/sec.\n\n## Timeline\n- 11:10 UTC: Automated rotation job activated new KMS key kid=kestrel-rs256-2026-05 and immediately removed prior key kid=kestrel-rs256-2026-04 from /.well-known/jwks.json.\n- 11:12 UTC: edge-gateway held a 3600-second Caffeine cache of the old JWKS document, rejecting all newly minted tokens signed with kestrel-rs256-2026-05.\n- 11:19 UTC: Two auth-token-service pods in Availability Zone us-east-1c suffered Chrony NTP daemon stalls, drifting +95 seconds ahead and minting tokens whose nbf (not-before) timestamp fell in the future for edge-gateway validators.\n- 11:24 UTC: On-call executed runbook RB-2005, restored the prior public key to /.well-known/jwks.json, and triggered an actuator JWKS cache flush across edge-gateway.\n- 11:31 UTC: Flushing the cache across 40 gateway pods triggered a brief stampede on auth-token-service JWKS endpoints until Redis caching absorbed it.\n- 11:38 UTC: Chrony service restarted on drifted EC2 nodes, correcting clock skew.\n- 11:51 UTC: Previously issued tokens remained valid and 401 rates returned to baseline (<0.02%).\n\n## Root Cause\nA refactor of the KMS key rotation Lambda accidentally set previousKeyGraceHours=0 instead of 24, purging the legacy public verification key immediately upon rotation. Simultaneously, edge-gateway's static 1-hour JWKS cache lacked unknown-kid reactive refresh, creating a split-brain between newly issued tokens and cached verification keys.\n\n## Contributing Factors\n1. Clock skew vulnerability: Unmonitored NTP drift (+95s) exceeded the 30-second JWT clock skew tolerance configured in Spring Security OAuth2 Resource Server.\n2. Missing JWKS cache stampede protection: Simultaneous manual cache flushes caused a burst against the JWKS origin endpoint.\n3. No canary verification on rotation: Key rotation happened globally without testing token validation against edge-gateway first.\n\n## Resolution\nEngineers republished kestrel-rs256-2026-04 alongside the new key in JWKS, invalidated stale gateway caches in staged batches per RB-2005, and restarted Chrony on the affected Kubernetes worker nodes.\n\n## Corrective and Preventive Actions\n- Enforced schema validation blocking KMS rotation pipelines unless at least two active public keys remain published for 24 hours (ADR-3005).\n- Implemented unknown-kid throttled refresh in edge-gateway with singleflight protection.\n- Added Prometheus alert NodeClockSkewExceeded (>5 seconds) and integrated 401 surge checks into PRD-4001 deployment gates.\n\n## Lessons Learned\nCryptographic key rotation requires strict publish-before-use and retire-after-expiry sequencing. Without reactive unknown-kid handling and clock-skew monitoring, even standard key hygiene can cause fleet-wide authentication outages."
+  },
+  {
+    "id": "INC-1006",
+    "title": "Edge gateway rate-limit bypass and downstream circuit breaker cascade during partner batch burst",
+    "document_type": "postmortem",
+    "service": "edge-gateway",
+    "created_at": "2026-06-14",
+    "updated_at": "2026-06-16",
+    "severity": "SEV-2",
+    "status": "approved",
+    "author": "Tomasz Kowalski",
+    "tags": [
+      "rate-limiting",
+      "quota",
+      "circuit-breaker",
+      "resilience4j",
+      "graceful-degradation",
+      "retry"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1006",
+    "summary": "A tenant rate-limit rule bug permitted a 45,000 req/s partner burst that tripped billing-engine Resilience4j circuit breakers OPEN, while missing gateway fallbacks caused cascading retry failures.",
+    "content": "## Incident Summary\nOn June 14, 2026, from 19:22 UTC to 20:08 UTC, an enterprise partner batch job sent 45,000 requests per second to edge-gateway—18x above its contracted 2,500 req/s quota. Due to a malformed tenant tier mapping in the Redis token-bucket Lua script, rate limiting did not engage, overwhelming downstream billing-engine instances and tripping their Resilience4j circuit breakers into the OPEN state.\n\n## Customer Impact\nAll tenants calling synchronous billing balance and invoice estimation APIs received HTTP 500 Internal Server Error or 503 responses for 46 minutes. Approximately 62,000 legitimate billing requests failed across shared multi-tenant clusters.\n\n## Detection\nPrometheus alert Resilience4jCircuitBreakerOpen fired at 19:24 UTC for breaker billingLedgerClient, accompanied by RedisGatewayThroughputAnomaly showing a single tenant ID (ten_88412) consuming 82% of gateway ingress bandwidth.\n\n## Timeline\n- 19:18 UTC: Enterprise partner initiated an unscheduled historical reconciliation export without throttling.\n- 19:22 UTC: edge-gateway Redis Lua script fell back to an unlimited internal whitelist branch because the tenant's tier attribute tier=enterprise_v2 lacked a matching lookup key.\n- 19:24 UTC: billing-engine response times degraded; Resilience4j circuit breaker (failureRateThreshold=50%, slidingWindowSize=100) transitioned to OPEN.\n- 19:27 UTC: Internal caller order-processor ignored missing X-Quota-Remaining signals and retried failed calls against edge-gateway, magnifying load.\n- 19:33 UTC: On-call executed runbook RB-2006, applied an emergency Redis token-bucket override capping ten_88412 at 500 req/s, and enabled edge-level 429 shedding with Retry-After: 30.\n- 19:49 UTC: Downstream circuit breakers transitioned through HALF_OPEN to CLOSED.\n- 20:08 UTC: Backlog cleared and normal multi-tenant SLA restored.\n\n## Root Cause\nThe edge-gateway rate limiter defaulted to bypass mode whenever a tenant tier string was unrecognized in the Redis configuration hash, allowing an unthrottled burst to saturate downstream billing-engine threads and trip circuit breakers across the shared cluster.\n\n## Contributing Factors\n1. Fail-open tier parsing: Unmapped rate-limit tiers bypassed enforcement instead of falling back to a conservative default quota.\n2. Missing graceful degradation: When billing-engine circuit breakers opened, edge-gateway returned raw 500 errors instead of cached read projections or structured 429/503 Retry-After responses.\n3. Cross-service retries: Internal services retried against open circuits instead of honoring fast-fail circuit breaker signals.\n\n## Resolution\nEngineers patched the Lua script fallback to default to the standard 1,000 req/s tier, quarantined the noisy tenant via RB-2006 quota overrides, and manually reset stuck half-open circuit counters once origin latency normalized.\n\n## Corrective and Preventive Actions\n- Redesigned per-tenant quota enforcement, standard X-RateLimit-Remaining / Retry-After headers, and adaptive circuit-breaker backpressure in PRD-4005.\n- Standardized fail-closed default tier quotas and fallback handlers per ADR-3002.\n- Added automated load isolation tests verifying noisy-neighbor containment.\n\n## Lessons Learned\nRate limiters must always fail to a safe default cap rather than unlimited bypass. Moreover, circuit breakers only protect systems effectively when callers honor fast-fail states and edges shed excess load gracefully."
+  },
+  {
+    "id": "INC-1007",
+    "title": "Loss of distributed trace correlation across async Kafka workflows during OTel collector throttling",
+    "document_type": "postmortem",
+    "service": "telemetry-collector",
+    "created_at": "2026-04-11",
+    "updated_at": "2026-04-13",
+    "severity": "SEV-2",
+    "status": "approved",
+    "author": "Nadia Okafor",
+    "tags": [
+      "distributed-tracing",
+      "opentelemetry",
+      "correlation-id",
+      "kafka",
+      "cpu-throttling",
+      "virtual-threads"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre",
+      "observability"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1007",
+    "summary": "Virtual-thread @Async executors dropped W3C traceparent context before Kafka publication while CFS CPU throttling on telemetry-collector dropped 62% of OTLP span batches.",
+    "content": "## Incident Summary\nOn April 11, 2026, during troubleshooting of a partner checkout slowdown between 13:00 UTC and 15:10 UTC, engineers discovered that distributed traces were fragmented across asynchronous boundaries. Over 62% of OpenTelemetry spans were dropped by telemetry-collector, and spans emitted by notification-dispatcher carried fresh root trace IDs instead of linking back to upstream edge-gateway HTTP requests.\n\n## Customer Impact\nWhile this observability incident did not directly fail customer transactions, it doubled mean time to resolution (MTTR) for a concurrent partner latency investigation because SREs could not correlate HTTP ingress logs with Kafka consumer failures.\n\n## Detection\nGrafana Tempo queries returned incomplete trace graphs with \"orphan root span\" warnings. Alert OTelCollectorDroppedSpansHigh fired at 13:18 UTC, reporting otelcol_exporter_send_failed_spans spiking alongside 78% Kubernetes CPU throttling on telemetry-collector pods.\n\n## Timeline\n- 12:45 UTC: Traffic surge from a flash sale tripled span ingestion volume to 280,000 spans/sec.\n- 13:02 UTC: telemetry-collector pods hit their strict 500m Kubernetes CFS CPU limit, stalling gRPC OTLP receivers and overflowing memory_limiter queues.\n- 13:18 UTC: Alert fired; SREs observed disconnected traces between order-processor and notification-dispatcher.\n- 13:40 UTC: Code inspection revealed that a newly introduced Java 21 virtual-thread @Async executor in order-processor did not wrap tasks with Micrometer ContextSnapshot / OpenTelemetry Context.taskWrapping(), stripping W3C traceparent headers before KafkaTemplate.send().\n- 14:05 UTC: On-call scaled telemetry-collector replicas from 6 to 18 and raised CPU limits to 2000m per RB-2004.\n- 14:35 UTC: Hotfix deployed adding ContextExecutorService wrapper to the virtual-thread task executor.\n- 15:10 UTC: End-to-end trace stitching and span ingestion rate returned to 99.8%.\n\n## Root Cause\nTwo independent defects combined to break distributed tracing: (1) uninstrumented Java 21 virtual-thread handoffs lost thread-bound OpenTelemetry context before writing Kafka message headers, leaving consumers without traceparent correlation IDs; and (2) severe Kubernetes CPU throttling on telemetry-collector starved batch compression and export threads.\n\n## Contributing Factors\n1. Missing context propagation wrapper: Developers assumed Spring Boot's default virtual-thread executor automatically inherited Micrometer observation scopes across @Async boundaries.\n2. Under-provisioned collector limits: Telemetry pods shared tight 500m CPU quotas that throttled burst gRPC traffic even when cluster nodes had 60% idle CPU.\n3. No synthetic trace completeness monitor: No canary verified end-to-end traceparent continuity across Kafka topics.\n\n## Resolution\nEngineers increased telemetry-collector CPU headroom and replica count, and patched order-processor to wrap virtual-thread executors with Context.taskWrapping() so traceparent headers propagated reliably into Kafka records.\n\n## Corrective and Preventive Actions\n- Mandated ContextExecutorService propagation rules in ADR-3001.\n- Designed automated synthetic trace-continuity assertions and collector autoscaling SLIs in PRD-4004.\n- Audited all @Async and CompletableFuture executors across microservices for correlation ID preservation.\n\n## Lessons Learned\nAsynchronous messaging and virtual threads break implicit thread-local trace propagation unless context wrappers are explicitly enforced. Furthermore, observability pipelines must never be CPU-throttled right when traffic surges demand clear visibility."
+  },
+  {
+    "id": "INC-1008",
+    "title": "Partial billing outage during multi-region AWS failover from us-east-1 to us-west-2",
+    "document_type": "postmortem",
+    "service": "billing-engine",
+    "created_at": "2026-11-02",
+    "updated_at": "2026-11-05",
+    "severity": "SEV-1",
+    "status": "approved",
+    "author": "Devon Brooks",
+    "tags": [
+      "multi-region",
+      "failover",
+      "aws",
+      "hikaricp",
+      "postgresql",
+      "oauth2",
+      "readiness-probe"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre",
+      "platform"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/INC-1008",
+    "summary": "During an AWS us-east-1 regional failover to us-west-2, billing-engine HikariCP held stale read-only PostgreSQL sockets and secondary auth-token-service lacked replicated refresh-token revocation state.",
+    "content": "## Incident Summary\nOn November 2, 2026, from 04:12 UTC to 05:18 UTC, an AWS Availability Zone networking impairment in us-east-1 prompted KestrelWorks SREs to execute a multi-region failover of core platform traffic to us-west-2. While Route53 DNS shifted ingress within 65 seconds, billing-engine experienced 31 minutes of write failures due to stale database connection pools, and auth-token-service encountered token refresh errors in the secondary region.\n\n## Customer Impact\nSubscription upgrades and payment method updates failed with HTTP 500 for 31 minutes post-failover, affecting roughly 3,900 billing mutations. Read-only endpoints remained functional after initial DNS propagation, and 180 users with recently revoked sessions briefly retained access until short-lived JWTs expired.\n\n## Detection\nRegional synthetic probes in us-west-2 reported BillingWriteTransactionReadOnly errors at 04:17 UTC immediately following Aurora Global Database failover promotion. Logs recorded PSQLException: cannot execute INSERT in a read-only transaction.\n\n## Timeline\n- 04:12 UTC: us-east-1 packet loss triggered SEV-1 declaration; Incident Commander authorized failover to us-west-2.\n- 04:14 UTC: Route53 weighted routing switched 100% ingress to eks-prod-us-west-2a.\n- 04:18 UTC: Aurora Global Database promoted the us-west-2 cluster to primary writer in 4 minutes 20 seconds.\n- 04:20 UTC: billing-engine pods in us-west-2 continued failing writes because HikariCP (maxLifetime=1800000 ms, keepaliveTime=0) pinned idle TCP connections to the demoted read-only endpoint IP despite DNS updates.\n- 04:28 UTC: auth-token-service in us-west-2 rejected legitimate session refresh attempts because Redis refresh-token state replication had lagged by 90 seconds prior to cutover.\n- 04:36 UTC: On-call triggered rolling restarts of billing-engine via RB-2001 to flush stale socket pools and ran RB-2005 token cache resynchronization.\n- 05:18 UTC: All regional health checks passed and billing write error rate dropped to zero.\n\n## Root Cause\nHikariCP maintained long-lived persistent TCP sockets resolved before Aurora Global Database promotion, ignoring updated Route53 CNAME records and routing writes to a demoted read-only instance. Concurrently, auth-token-service in us-west-2 relied on asynchronous Redis replication rather than active-active DynamoDB Global Tables as envisioned in ADR-3005.\n\n## Contributing Factors\n1. Stale JVM DNS and socket lifetime: JVM networkaddress.cache.ttl defaulted to 30s, while HikariCP maxLifetime was 30 minutes without keepalive socket target verification.\n2. Incomplete multi-region auth migration: Refresh token revocation stores had not finished migrating from regional Redis to DynamoDB Global Tables.\n3. Manual failover sequencing: Operators lacked automated readiness gates verifying primary writer role before shifting pod traffic.\n\n## Resolution\nSREs performed rolling restarts on billing-engine to drop stale PostgreSQL sockets, verified writer status via pg_is_in_recovery() = false per RB-2001, and cleared inconsistent auth caches via RB-2005.\n\n## Corrective and Preventive Actions\n- Reduced HikariCP maxLifetime to 300000 ms, enabled PostgreSQL JDBC targetServerType=primary, and set JVM DNS TTL to 5 seconds.\n- Completed auth-token-service refresh state migration to DynamoDB Global Tables per ADR-3005.\n- Initiated PRD-4002 to build an automated multi-region failover orchestrator with pre-cutover DB writer verification.\n\n## Lessons Learned\nDNS-based database failover is ineffective if application connection pools keep existing TCP sockets open indefinitely. Multi-region resilience requires explicit primary-writer JDBC validation, short socket lifetimes, and synchronous global auth state."
+  },
+  {
+    "id": "RB-2001",
+    "title": "Diagnosing and Mitigating HikariCP Connection Pool Exhaustion and PostgreSQL Lock Contention",
+    "document_type": "runbook",
+    "service": "customer-api",
+    "created_at": "2026-01-25",
+    "updated_at": "2026-11-06",
+    "severity": null,
+    "status": "approved",
+    "author": "Maya Lin",
+    "tags": [
+      "hikaricp",
+      "connection-pool",
+      "postgresql",
+      "locks",
+      "failover",
+      "rollback"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/RB-2001",
+    "summary": "Step-by-step operational procedures for resolving database connection pool saturation, PostgreSQL row/table lock contention, and stale failover sockets in customer-api and billing-engine.",
+    "content": "## Symptoms\n- Sudden increase in HTTP 503/504 responses and p99 API latency exceeding 5,000 ms.\n- Application logs throwing java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms.\n- Following regional failover, logs showing PSQLException: cannot execute INSERT in a read-only transaction.\n- Pods flapping between Ready and NotReady if database checks remain coupled to Kubernetes readiness probes.\n\n## Diagnostic Steps\n1. Inspect Grafana dashboard \"JVM & HikariCP Pool Health\" for affected pods in eks-prod-us-east-1a or eks-prod-us-west-2a.\n2. Check whether threads are waiting on connection acquisition versus slow SQL execution:\n   - Query Prometheus: sum by (pod) (hikaricp_connections_pending) and histogram_quantile(0.99, rate(hikaricp_connections_acquire_seconds_bucket[2m])).\n3. Connect to the target PostgreSQL cluster (aurora-pg-prod-core or rds-pg-billing-01) via bastion psql and inspect active locks:\n   - SELECT pid, now() - query_start AS duration, state, wait_event_type, wait_event, left(query, 120) FROM pg_stat_activity WHERE state <> 'idle' ORDER BY duration DESC;\n   - Check blocking PIDs via SELECT pid, pg_blocking_pids(pid) AS blocked_by, query FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;\n4. Verify primary writer role after failover: SELECT pg_is_in_recovery(); (must return false on write endpoint).\n\n## Relevant Metrics and Logs\n- Metrics: hikaricp_connections_active, hikaricp_connections_idle, hikaricp_connections_pending, hikaricp_connections_timeout_total, rds_database_connections.\n- Logs: Search Loki for \"HikariPool-1 - Connection is not available\", \"deadlock detected\", or \"read-only transaction\".\n\n## Recovery Procedures\n1. If an unindexed query or schema migration is blocking transactions, identify the root blocking PID from pg_stat_activity and terminate it safely after confirming with the DB owner:\n   - SELECT pg_terminate_backend(<blocking_pid>);\n2. If idle-in-transaction connections are leaking sockets, cancel sessions older than 60 seconds:\n   - SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE state = 'idle in transaction' AND now() - state_change > interval '60 seconds';\n3. If retry amplification from edge-gateway is sustaining pool saturation, coordinate with RB-2006 to throttle retries before scaling database read replicas.\n4. During multi-region failover (see INC-1008), if HikariCP holds stale sockets pointing to a demoted read-only instance, execute a staged rolling restart:\n   - kubectl rollout restart deployment/customer-api -n prod-core\n\n## Rollback Guidance\nIf saturation began immediately after an application deployment (as observed in INC-1001), immediately revert the rollout rather than raising maximum-pool-size, which can overwhelm PostgreSQL max_connections:\n- kubectl rollout undo deployment/customer-api -n prod-core\n- Confirm pod readiness with kubectl rollout status deployment/customer-api -n prod-core.\n\n## Escalation Conditions\n- Escalate to Database Engineering Primary if pg_terminate_backend fails to restore latency within 5 minutes or Aurora writer CPU remains above 90%.\n- Page Security/Platform Lead if lock contention stems from unauthorized bulk export queries.\n\n## Safety Precautions\n- Never increase HikariCP maximum-pool-size globally without checking PostgreSQL max_connections across all replicas; oversized pools worsen context switching and lock contention.\n- Never run pg_terminate_backend on replication walreceiver or autovacuum processes unless explicitly instructed by a Staff DBA."
+  },
+  {
+    "id": "RB-2002",
+    "title": "Resolving Kafka Consumer Lag, Rebalance Storms, and Duplicate Event Processing",
+    "document_type": "runbook",
+    "service": "order-processor",
+    "created_at": "2026-02-10",
+    "updated_at": "2026-08-01",
+    "severity": null,
+    "status": "approved",
+    "author": "Kenji Takahashi",
+    "tags": [
+      "kafka",
+      "consumer-lag",
+      "rebalance",
+      "dlq",
+      "idempotency"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre",
+      "data-platform"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/RB-2002",
+    "summary": "Operational playbook for diagnosing slow Kafka message consumption, stabilizing rebalance loops on orders.events.v2, and safely replaying dead-letter queue events without emitting duplicates.",
+    "content": "## Symptoms\n- Consumer backlog rising steadily on topic orders.events.v2 for consumer group order-fulfillment-v2.\n- Delayed order status updates or webhook backlog alerts from notification-dispatcher.\n- Application logs repeatedly printing \"Revoking previously assigned partitions\" or \"CommitFailedException: Commit cannot be completed since the group has already rebalanced\".\n- Surge of records appearing in dead-letter topic orders.dlq.v2.\n\n## Diagnostic Steps\n1. Inspect partition lag and consumer assignment stability:\n   - kafka-consumer-groups.sh --bootstrap-server $KAFKA_BROKERS --describe --group order-fulfillment-v2\n2. Verify whether lag is caused by slow downstream processing (e.g., PostgreSQL locks as in INC-1002) or pod crash loops:\n   - Check consumer poll duration metric kafka_consumer_coordinator_poll_latency_max and database wait events via RB-2001.\n3. Confirm partition-to-pod ratio: check kubectl get pods -n prod-orders -l app=order-processor. Scaling pods beyond topic partition count (32) yields idle consumers.\n4. Inspect sample payloads in orders.dlq.v2 using kcat to distinguish poison pills (deserialization errors) from transient downstream timeouts.\n\n## Relevant Metrics and Logs\n- Metrics: kafka_consumergroup_lag, kafka_consumer_fetch_manager_records_consumed_rate, kafka_consumer_coordinator_rebalance_rate_per_hour, redis_idempotency_hit_total.\n- Logs: Search for \"max.poll.interval.ms\", \"Offset commit failed\", or \"DuplicateEventDetected\".\n\n## Recovery Procedures\n1. Break rebalance storms immediately:\n   - Temporarily reduce max.poll.records (e.g., from 250 to 50) and increase max.poll.interval.ms to 600000 via Helm values override if batch processing time exceeds 5 minutes.\n   - Verify partition.assignment.strategy includes org.apache.kafka.clients.consumer.CooperativeStickyAssignor per ADR-3004.\n2. Scale horizontally up to partition count:\n   - kubectl scale deployment/order-processor --replicas=32 -n prod-orders (never exceed 32).\n3. Address downstream bottlenecks before replaying DLQ:\n   - Clear PostgreSQL lock contention first if DB queries are stalling commits.\n4. Safely replay orders.dlq.v2:\n   - Confirm PostgreSQL processed_event_ids unique constraint and Redis idempotency cache are active (ADR-3004 / PRD-4002) to prevent duplicate fulfillment emissions.\n   - Trigger the controlled DLQ replay job with rate cap <= 1,000 events/sec.\n\n## Rollback Guidance\nIf consumer lag began right after a deployment changing serialization schemas or batch SQL logic:\n- Pause DLQ replay, run kubectl rollout undo deployment/order-processor -n prod-orders, and verify consumer group state returns to Stable.\n\n## Escalation Conditions\n- Escalate to Data Platform On-Call if under-replicated partitions > 0 or Kafka broker disk exceeds 80%.\n- Escalate to Commerce Product Lead if lag exceeds 4 hours or duplicate webhook notifications affect Tier-1 merchants.\n\n## Safety Precautions\n- Never reset consumer group offsets (--to-latest) in production without explicit incident commander approval; skipping offsets causes permanent order state loss.\n- Do not flush Redis idempotency keys during an active lag spike or replay window."
+  },
+  {
+    "id": "RB-2003",
+    "title": "Mitigating Redis Cache Stampedes and Enabling Stale-While-Revalidate Degradation",
+    "document_type": "runbook",
+    "service": "catalog-cache-service",
+    "created_at": "2026-03-04",
+    "updated_at": "2026-08-22",
+    "severity": null,
+    "status": "approved",
+    "author": "Priya Nair",
+    "tags": [
+      "redis",
+      "cache-stampede",
+      "graceful-degradation",
+      "postgresql",
+      "hot-keys"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/RB-2003",
+    "summary": "Procedures to contain distributed cache stampedes, detect Redis hot keys, activate stale-while-revalidate fallback mode, and protect aurora-pg-prod-core read replicas.",
+    "content": "## Symptoms\n- Sudden collapse in Redis cache hit ratio below 80% accompanied by a spike in read replica CPU on aurora-pg-prod-core.\n- High Redis CPU saturation (>85%) on a single cluster shard or elevated redis_commands_duration_seconds.\n- Catalog API p99 latency rising above 500 ms with HTTP 504 timeouts from origin database saturation (see INC-1003).\n\n## Diagnostic Steps\n1. Check Redis hit/miss ratio and shard skew on Grafana dashboard \"Catalog Redis Cluster\":\n   - Evaluate rate(redis_keyspace_hits_total[1m]) / (rate(redis_keyspace_hits_total[1m]) + rate(redis_keyspace_misses_total[1m])).\n2. Identify hot keys or expired key waves from a read-only diagnostic container:\n   - redis-cli -h $REDIS_HOST --cluster call $REDIS_HOST:6379 --hotkeys (use cautiously; see Safety Precautions).\n3. Inspect catalog-cache-service metrics for singleflight coalescing efficiency (catalog_singleflight_dedup_total) and stale fallback activation (catalog_stale_fallback_served_total).\n4. Verify aurora-pg-prod-core read replica CPU and active connections to assess origin distress.\n\n## Relevant Metrics and Logs\n- Metrics: redis_keyspace_misses_total, redis_connected_clients, rds_read_replica_cpu_utilization, catalog_cache_stale_responses_total.\n- Logs: Search for \"CacheStampedeGuardTriggered\", \"SingleflightTimeoutException\", or \"Serving stale catalog payload\".\n\n## Recovery Procedures\n1. Activate graceful degradation immediately if origin database CPU exceeds 80%:\n   - Set dynamic feature flag catalog.degradation.stale-fallback=true in LaunchDarkly/AppConfig so catalog-cache-service serves shadow stale keys with header X-Data-Freshness: stale (per ADR-3003 and PRD-4003).\n2. Enable circuit breaker protection on origin read queries:\n   - Lower catalog-cache-service database query timeout to 400 ms so failing origin calls fast-fail to stale cache.\n3. Mitigate unjittered bulk expiration:\n   - Trigger the incremental cache pre-warmer job with --ttl-jitter-seconds=600 --rate-limit-qps=500 to repopulate top 10,000 SKUs gradually without hammering PostgreSQL.\n4. If crawler or bot traffic is exacerbating cache misses on long-tail SKUs, apply temporary edge-gateway rate limits on unauthenticated /v2/catalog/* paths per RB-2006.\n\n## Rollback Guidance\nIf the stampede followed a bulk catalog importer change or cache key schema version bump:\n- Halt the importer CronJob (kubectl suspend cronjob/catalog-nightly-sync -n prod-catalog) and roll back catalog-cache-service if key prefix changes invalidated warm keys.\n\n## Escalation Conditions\n- Escalate to Cache & Storage Team if a Redis shard fails over or memory fragmentation ratio exceeds 1.8.\n- Escalate to Product Manager if stale-while-revalidate remains active longer than 60 minutes during a pricing update window.\n\n## Safety Precautions\n- Never execute KEYS * or unthrottled SCAN commands on production Redis primaries; they block the single-threaded Redis event loop.\n- Do not run FLUSHDB or FLUSHALL under any circumstance—clearing stale shadow keys destroys graceful degradation capability."
+  },
+  {
+    "id": "RB-2004",
+    "title": "Triaging JVM Heap Pressure, Virtual Thread Pinning, and Kubernetes CFS CPU Throttling",
+    "document_type": "runbook",
+    "service": "billing-engine",
+    "created_at": "2026-04-20",
+    "updated_at": "2026-10-10",
+    "severity": null,
+    "status": "approved",
+    "author": "Marcus Vance",
+    "tags": [
+      "java-21",
+      "virtual-threads",
+      "jvm-heap",
+      "oomkilled",
+      "cpu-throttling",
+      "jfr"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/RB-2004",
+    "summary": "Diagnostic and remediation guide for Java 21 virtual-thread pinning, ThreadLocal heap leaks causing OOMKilled Exit Code 137, and Kubernetes CFS CPU throttling in JVM microservices.",
+    "content": "## Symptoms\n- Pods restarting with Kubernetes status OOMKilled (Exit Code 137) or sustained Old Gen heap occupancy > 85% after G1GC cycles.\n- High request latency despite low overall host CPU utilization, accompanied by elevated container_cpu_cfs_throttled_periods_total.\n- Carrier thread starvation: virtual-thread services stop accepting new HTTP requests or drop OpenTelemetry spans (as seen in INC-1004 and INC-1007).\n\n## Diagnostic Steps\n1. Check pod restart reasons and resource pressure:\n   - kubectl describe pod <pod-name> -n prod-billing | grep -E \"Reason|Exit Code|Limits|Requests\"\n   - kubectl top pods -n prod-billing --containers\n2. Check Linux CFS CPU throttling in Prometheus:\n   - rate(container_cpu_cfs_throttled_periods_total{namespace=\"prod-billing\"}[2m]) / rate(container_cpu_cfs_periods_total{namespace=\"prod-billing\"}[2m])\n   - Values above 0.25 (25%) indicate severe GC and collector starvation.\n3. Capture live JVM diagnostics before killing an unhealthy pod:\n   - Thread & pinning check: kubectl exec <pod> -- jcmd 1 Thread.dump_to_file -format=json /tmp/threads.json\n   - Start a 45-second Java Flight Recorder trace for jdk.VirtualThreadPinned events:\n     kubectl exec <pod> -- jcmd 1 JFR.start name=pin_audit duration=45s settings=profile filename=/tmp/pin.jfr\n   - Inspect live heap histogram without pausing long: kubectl exec <pod> -- jcmd 1 GC.class_histogram | head -n 30\n4. For deep ThreadLocal leaks (INC-1004), capture a heap dump to ephemeral scratch volume and analyze dominator trees for java.lang.VirtualThread$VThreadContinuation references.\n\n## Relevant Metrics and Logs\n- Metrics: jvm_memory_used_bytes{area=\"heap\"}, jvm_gc_pause_seconds_max, container_cpu_cfs_throttled_periods_total, jvm_threads_live_threads, jfr_virtual_thread_pinned_events_total.\n- Logs: Search for \"java.lang.OutOfMemoryError: Java heap space\", \"VirtualThreadPinned\", or OTel exporter queue drops.\n\n## Recovery Procedures\n1. Relieve CFS CPU throttling immediately:\n   - Patch the deployment to raise or remove restrictive limits.cpu (set limits.cpu >= 4x requests.cpu per ADR-3001) so G1GC concurrent threads and OTel gRPC workers are not throttled.\n2. Mitigate active virtual-thread ThreadLocal leak or pinning storm:\n   - Set environment override SPRING_THREADS_VIRTUAL_ENABLED=false on affected deployment and trigger a rolling update to restore bounded platform thread pool behavior while engineers patch the offending synchronized or ThreadLocal code.\n3. Protect against OOM cascade:\n   - Increase pod replicas horizontally to divide heap allocation load while preserving -XX:MaxRAMPercentage=75.0.\n\n## Rollback Guidance\nIf heap growth or pinning began immediately after a release enabling virtual threads or adding a new native/PDF library:\n- Execute kubectl rollout undo deployment/<service> and attach captured /tmp/pin.jfr and heap histograms to the incident ticket before pod termination deletes ephemeral files.\n\n## Escalation Conditions\n- Escalate to JVM Platform Architecture Team if pinning originates inside a third-party JDBC driver or Spring dependency.\n- Escalate to Observability Lead if telemetry-collector drops spans during CPU throttling spikes (PRD-4004).\n\n## Safety Precautions\n- Running jcmd GC.heap_dump triggers a full Stop-The-World pause; isolate the pod from the Kubernetes Service (remove readiness label) before dumping multi-gigabyte heaps.\n- Ensure /tmp has sufficient ephemeral storage before capturing heap dumps so the node disk does not fill and trigger kubelet Evicted states."
+  },
+  {
+    "id": "RB-2005",
+    "title": "Emergency Recovery for OAuth2 JWKS Key Mismatches and Multi-Region Token Failures",
+    "document_type": "runbook",
+    "service": "auth-token-service",
+    "created_at": "2026-06-01",
+    "updated_at": "2026-11-05",
+    "severity": null,
+    "status": "approved",
+    "author": "Elena Rostova",
+    "tags": [
+      "oauth2",
+      "jwt",
+      "jwks",
+      "clock-skew",
+      "multi-region",
+      "authentication"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre",
+      "security"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/RB-2005",
+    "summary": "Runbook for resolving sudden HTTP 401 authentication storms caused by JWKS key rotation mismatches, edge cache staleness, NTP clock drift, or multi-region refresh state lag.",
+    "content": "## Symptoms\n- Sudden spike in HTTP 401 Unauthorized errors across edge-gateway with error codes JWT_ERR_INVALID_SIGNATURE, JWT_ERR_UNKNOWN_KID, or JWT_ERR_EXPIRED.\n- Clients unable to exchange refresh tokens following a regional failover (see INC-1008).\n- Auth verification latency rising alongside repeated requests to /.well-known/jwks.json.\n\n## Diagnostic Steps\n1. Decode a failing Bearer JWT header (never log raw customer secrets in public Slack) to inspect kid, iss, iat, nbf, and exp claims.\n2. Compare the token's kid against the live JWKS document served by auth-token-service:\n   - curl -s https://auth.internal.kestrelworks.invalid/.well-known/jwks.json | jq '.keys[].kid'\n3. Inspect edge-gateway cached JWKS metadata via admin actuator:\n   - kubectl exec <gateway-pod> -- curl -s http://localhost:8081/actuator/jwks-cache\n4. Check node clock drift across auth-token-service and edge-gateway hosts (INC-1005):\n   - Verify Prometheus metric abs(node_timex_offset_seconds) < 0.5; check chronyc tracking on suspect EC2 instances.\n5. During multi-region failover, verify DynamoDB Global Table replication lag and regional Redis sync status in us-west-2.\n\n## Relevant Metrics and Logs\n- Metrics: auth_jwt_verification_failures_total (labeled by reason), jwks_cache_refresh_errors_total, node_timex_offset_seconds, auth_refresh_token_miss_total.\n- Logs: Search for \"Signed JWT rejected: Another algorithm expected\", \"Invalid kid\", or \"Jwt expired at\".\n\n## Recovery Procedures\n1. Restore missing verification key (if prematurely purged during rotation as in INC-1005):\n   - Re-enable the prior public key in auth-token-service KMS key manifest so both current and previous kids remain in /.well-known/jwks.json for 24 hours (ADR-3005).\n2. Staged gateway cache invalidation (avoid thundering herd):\n   - Invoke POST /actuator/jwks-cache/refresh in rolling batches of 5 edge-gateway pods rather than all pods simultaneously.\n3. Remediate NTP clock drift:\n   - Cordon affected Kubernetes nodes exhibiting >5 seconds drift, restart chronyd, and drain auth-token-service pods until node_timex_offset_seconds normalizes.\n4. Multi-region failover token recovery (INC-1008):\n   - Confirm auth-token-service in us-west-2 points to the active DynamoDB Global Table replica and flush stale negative lookup caches if needed.\n\n## Rollback Guidance\nIf 401 errors started immediately after a KMS rotation pipeline run or auth-token-service deployment:\n- Roll back the key-manifest ConfigMap or run kubectl rollout undo deployment/auth-token-service, keeping the newer public key in JWKS until all tokens signed by it expire (max 10 minutes).\n\n## Escalation Conditions\n- Page Security Incident Response Team immediately if unknown kid values appear that do not match any authorized AWS KMS key ARN (potential signing compromise).\n- Escalate to Identity Platform Lead if refresh-token misses persist > 10 minutes post-failover.\n\n## Safety Precautions\n- Never remove a public key from /.well-known/jwks.json while any active JWT signed with its kid has not yet reached exp plus clock-skew grace period.\n- Never paste production JWTs or KMS signing metadata into unencrypted chat channels."
+  },
+  {
+    "id": "RB-2006",
+    "title": "Managing API Rate Limiting Exhaustion, Retry Storms, and Circuit Breaker Trips",
+    "document_type": "runbook",
+    "service": "edge-gateway",
+    "created_at": "2026-06-18",
+    "updated_at": "2026-09-20",
+    "severity": null,
+    "status": "approved",
+    "author": "Tomasz Kowalski",
+    "tags": [
+      "rate-limiting",
+      "retry-amplification",
+      "circuit-breaker",
+      "resilience4j",
+      "rollback",
+      "readiness-probe"
+    ],
+    "access_groups": [
+      "engineering",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/RB-2006",
+    "summary": "Operational procedures for containing noisy-neighbor API bursts, stopping internal retry amplification, triaging OPEN Resilience4j circuit breakers, and verifying safe rollbacks.",
+    "content": "## Symptoms\n- Downstream services experiencing 3x–5x request amplification compared to ingress client traffic.\n- Resilience4j circuit breakers flipping to OPEN or HALF_OPEN, returning HTTP 503 or fallback errors across tenants.\n- Redis rate-limit token buckets exhausted or bypassed by a single tenant ID (see INC-1006).\n- Cascading HTTP 429 Too Many Requests or 504 timeouts across edge-gateway.\n\n## Diagnostic Steps\n1. Identify top tenants by request rate and error share on Grafana dashboard \"Edge Gateway Traffic & Quotas\":\n   - Query Prometheus: topk(10, sum by (tenant_id) (rate(gateway_requests_total[1m]))).\n2. Compare ingress rate against downstream service rate to detect retry storms (INC-1001):\n   - Compare gateway_requests_total vs downstream http_server_requests_seconds_count. A ratio > 1.5x indicates retry amplification.\n3. Inspect Resilience4j circuit breaker states:\n   - Query resilience4j_circuitbreaker_state{state=\"open\"} and resilience4j_circuitbreaker_failure_rate.\n4. Check Redis rate-limiter Lua script error counters (gateway_ratelimit_script_errors_total) and confirm fallback tier quotas are active.\n\n## Relevant Metrics and Logs\n- Metrics: gateway_requests_total, gateway_ratelimited_total, resilience4j_circuitbreaker_state, resilience4j_retry_calls_total, http_server_requests_seconds_count.\n- Logs: Search for \"CallNotPermittedException\", \"QuotaBypassFallback\", or \"Retry exhausted\".\n\n## Recovery Procedures\n1. Quarantine noisy-neighbor tenant traffic:\n   - Apply an emergency tenant quota override in Redis/AppConfig capping the offending tenant (e.g., tenant_quota_override:ten_88412 = 500/s) and verify edge-gateway emits HTTP 429 with Retry-After: 30 and X-RateLimit-Remaining: 0 (PRD-4005).\n2. Dampen retry amplification immediately:\n   - Toggle dynamic config edge.retry.enabled=false or enforce maxAttempts=1 for non-idempotent routes so downstream pools (RB-2001) can drain.\n3. Manage OPEN circuit breakers:\n   - Do not force-close an OPEN circuit breaker while downstream latency remains elevated. First stabilize the downstream service, allow Resilience4j waitDurationInOpenState (30s) to transition naturally to HALF_OPEN, and monitor permittedNumberOfCallsInHalfOpenState.\n4. Shed non-critical endpoints:\n   - Activate edge shedding profile degrade-non-essential to return cached or 503 Retry-After responses on analytics and bulk export routes while preserving checkout and auth traffic.\n\n## Rollback Guidance\nIf a gateway route or retry policy deployment triggered the storm:\n- Run kubectl rollout undo deployment/edge-gateway -n prod-edge.\n- Verify readiness probes (/actuator/health/readiness) pass cleanly without coupling to downstream origin health (ADR-3002).\n\n## Escalation Conditions\n- Escalate to Enterprise Account Management if a Tier-1 tenant must be throttled for > 15 minutes.\n- Escalate to SRE Lead if multiple downstream circuit breakers remain OPEN after noisy traffic is blocked.\n\n## Safety Precautions\n- Never disable all rate limiting globally during an outage; doing so exposes core PostgreSQL and billing clusters to immediate saturation.\n- Avoid resetting Redis cluster rate-limit hashes in bulk while traffic is surging."
+  },
+  {
+    "id": "ADR-3001",
+    "title": "Adopt Java 21 Virtual Threads with ScopedValue and Unpinned I/O Discipline",
+    "document_type": "adr",
+    "service": "billing-engine",
+    "created_at": "2026-01-18",
+    "updated_at": "2026-10-12",
+    "severity": null,
+    "status": "accepted",
+    "author": "Marcus Vance",
+    "tags": [
+      "java-21",
+      "virtual-threads",
+      "scopedvalue",
+      "opentelemetry",
+      "cpu-throttling",
+      "concurrency"
+    ],
+    "access_groups": [
+      "engineering",
+      "architecture"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/ADR-3001",
+    "summary": "Architecture decision adopting Java 21 virtual threads across Spring Boot 3.3 microservices while mandating ReentrantLock over synchronized I/O, ScopedValue instead of ThreadLocal caches, and OTel context wrappers.",
+    "content": "## Context\nKestrelWorks' Spring Boot microservices (customer-api, billing-engine, and order-processor) historically relied on bounded Tomcat and executor platform thread pools (200–400 threads per pod). Under high-concurrency I/O workloads—such as synchronous PostgreSQL queries, REST calls, and invoice PDF generation—platform thread pools either exhausted prematurely or forced engineering teams to consider rewriting imperative code into reactive WebFlux pipelines. With Java 21 LTS and Spring Boot 3.3, Project Loom virtual threads offer high-throughput concurrency using familiar blocking-style code.\n\n## Constraints\n- Services run in Kubernetes (EKS) containers with G1GC and OpenTelemetry Java instrumentation.\n- Existing libraries include PostgreSQL JDBC drivers, Resilience4j, and legacy document rendering utilities.\n- Engineering velocity requires retaining readable imperative stack traces and avoiding full reactive rewrites.\n- Distributed trace correlation (W3C traceparent) and tenant security contexts must survive asynchronous task boundaries.\n\n## Options Considered\n1. **Migrate all core services to Spring WebFlux (Netty + R2DBC)**:\n   - Maximum theoretical throughput, but requires rewriting mature JPA/HikariCP repositories and steepens debugging complexity for non-reactive engineers.\n2. **Scale traditional platform thread pools horizontally**:\n   - Increases Kubernetes pod counts and OS thread context-switching memory overhead (~1 MB stack per thread), hurting infrastructure economics.\n3. **Adopt Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) with strict safety guardrails**:\n   - Enables millions of lightweight continuations over ForkJoinPool carrier threads while preserving JDBC and imperative Spring MVC code.\n\n## Decision\nWe adopt Java 21 virtual threads across stateless Spring Boot 3.3 services, subject to four mandatory engineering guardrails (updated following lessons from INC-1004 and INC-1007):\n1. **No `synchronized` around blocking I/O**: Replace `synchronized` blocks guarding network, disk, or JDBC calls with `java.util.concurrent.locks.ReentrantLock` to prevent pinning carrier platform threads.\n2. **Ban unbounded `ThreadLocal` object caches**: Because virtual threads are never pooled, any mutable buffer or cache previously stored in `ThreadLocal` must move to stateless singletons or immutable `ScopedValue` bindings (INC-1004).\n3. **Explicit OpenTelemetry context wrapping**: Any custom `ExecutorService` or `@Async` virtual-thread launcher must wrap tasks via `Context.taskWrapping()` / Micrometer `ContextSnapshot` so W3C `traceparent` headers propagate into Kafka and HTTP clients (INC-1007).\n4. **Kubernetes CPU quota sizing**: Remove restrictive `limits.cpu` caps or maintain `limits.cpu >= 4x requests.cpu` so Linux CFS throttling does not starve ForkJoinPool carrier threads or G1GC background marking (RB-2004).\n\n## Consequences\n- Tomcat request concurrency scales linearly with downstream I/O wait without increasing OS thread count.\n- Static analysis rules (SpotBugs/ErrorProne) block PRs introducing non-trivial `ThreadLocal` allocations or `synchronized` I/O calls.\n- Continuous Java Flight Recorder (`jdk.VirtualThreadPinned`) monitoring becomes mandatory (PRD-4004).\n\n## Trade-offs\nVirtual threads do not speed up CPU-bound loops or lift downstream database connection limits—HikariCP pool sizing must still protect PostgreSQL from over-concurrency. Teams accept modest migration effort to audit legacy third-party libraries for pinning in exchange for preserving synchronous Spring MVC maintainability."
+  },
+  {
+    "id": "ADR-3002",
+    "title": "Standardize Resilience4j Circuit Breakers, Jittered Retry Budgets, and Readiness Probe Isolation",
+    "document_type": "adr",
+    "service": "edge-gateway",
+    "created_at": "2025-12-10",
+    "updated_at": "2026-09-20",
+    "severity": null,
+    "status": "accepted",
+    "author": "Tomasz Kowalski",
+    "tags": [
+      "circuit-breaker",
+      "retry-amplification",
+      "resilience4j",
+      "readiness-probe",
+      "graceful-degradation"
+    ],
+    "access_groups": [
+      "engineering",
+      "architecture",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/ADR-3002",
+    "summary": "Establishes platform-wide Resilience4j circuit breaker thresholds, strict jittered retry budgets to prevent retry storms, and decoupling of Kubernetes readiness probes from downstream dependencies.",
+    "content": "## Context\nSeveral early KestrelCloud outages demonstrated that naive client retry loops and tightly coupled health checks turn minor downstream slowdowns into fleet-wide brownouts. When downstream PostgreSQL queries slow down, uncoordinated retries multiply inbound request volume—an amplification effect later observed acutely during INC-1001 and INC-1006—while database-coupled readiness probes evict healthy pods from Kubernetes load balancers.\n\n## Constraints\n- Services span synchronous REST calls (edge-gateway -> customer-api -> billing-engine) over AWS EKS.\n- Non-idempotent mutations (POST invoice charges, payment captures) must never be retried blindly without idempotency keys.\n- Kubernetes must distinguish between a pod incapable of accepting HTTP traffic versus a pod whose downstream dependency is temporarily degraded.\n\n## Options Considered\n1. **Rely solely on Envoy / service-mesh automatic retries**:\n   - Lacks application-level semantic awareness of HTTP idempotency keys, circuit fallback payloads, and per-tenant quota context.\n2. **Per-team ad-hoc RestClient retry loops**:\n   - Leads to multiplicative retry storms (e.g., 3 hops x 4 retries = 64x traffic amplification) and inconsistent timeouts.\n3. **Standardized Resilience4j Circuit Breakers + Edge-Only Jittered Retry Budgets + Isolated Probes**:\n   - Centralizes resilience policies in shared Spring Boot starter libraries with strict upper bounds.\n\n## Decision\nAll KestrelWorks Java services must adopt the following resilience standard:\n1. **Retry Budgets**: Retries are permitted only at the outermost caller (`edge-gateway`) for idempotent `GET`/`PUT` methods or explicitly keyed `Idempotency-Key` requests. Maximum attempts are capped at `maxAttempts=2` (1 retry) with exponential backoff and full jitter (`randomizedWaitFactor=0.5`), backed by a 10% cluster-wide retry budget. Internal hop-to-hop retries are forbidden when upstream already retries.\n2. **Circuit Breakers**: Every synchronous downstream client must wrap calls in a Resilience4j circuit breaker (`slidingWindowType=COUNT_BASED`, `slidingWindowSize=100`, `failureRateThreshold=50`, `slowCallDurationThreshold=2000ms`, `waitDurationInOpenState=30s`). Every breaker must define a deterministic fallback (stale cache read, graceful 503 with `Retry-After`, or degraded partial response).\n3. **Readiness Probe Isolation**: Kubernetes `/actuator/health/readiness` must verify only local JVM/server readiness (`ping`, `readinessState`), excluding `db`, `redis`, and external HTTP health indicators (which belong only on `/actuator/health/observability`).\n\n## Consequences\n- Eliminates cascading pod evictions when HikariCP pools saturate (RB-2001, RB-2006).\n- Automated canary analysis (PRD-4001) and adaptive gateway shedding (PRD-4005) rely directly on `resilience4j_circuitbreaker_state` metrics.\n- Violations—such as legacy 5-attempt unjittered retries implicated in INC-1001—are flagged in CI lint checks.\n\n## Trade-offs\nCapping retries at `maxAttempts=2` means brief multi-second network blips may surface slightly more transient errors to clients rather than masking them silently, trading single-request tenacity for systemic stability under load."
+  },
+  {
+    "id": "ADR-3003",
+    "title": "Implement Request Coalescing, Jittered TTLs, and Stale-While-Revalidate Caching in Redis",
+    "document_type": "adr",
+    "service": "catalog-cache-service",
+    "created_at": "2026-02-22",
+    "updated_at": "2026-08-18",
+    "severity": null,
+    "status": "accepted",
+    "author": "Priya Nair",
+    "tags": [
+      "redis",
+      "cache-stampede",
+      "singleflight",
+      "graceful-degradation",
+      "postgresql"
+    ],
+    "access_groups": [
+      "engineering",
+      "architecture"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/ADR-3003",
+    "summary": "Standardizes Redis cache stampede prevention using randomized TTL jitter, singleflight request coalescing, and shadow stale-while-revalidate fallback keys.",
+    "content": "## Context\ncatalog-cache-service handles up to 65,000 read requests per second for tenant SKU pricing and product metadata backed by aurora-pg-prod-core read replicas. Traditional cache-aside patterns fail catastrophically when high-traffic keys expire synchronously or are invalidated in bulk, triggering a thundering herd of duplicate origin queries (demonstrated in INC-1003).\n\n## Constraints\n- Origin PostgreSQL read replicas sustain at most 3,500 complex catalog queries/sec before CPU saturation.\n- Product pricing updates may tolerate up to 120 seconds of staleness during origin degradation, whereas hard HTTP 504 outages directly halt merchant checkouts.\n- Cache footprint in Redis Cluster must remain under 64 GiB.\n\n## Options Considered\n1. **Simple cache-aside with fixed TTLs and read-replica autoscaling**:\n   - Autoscaling RDS read replicas takes 8–12 minutes—far too slow to absorb instantaneous cache miss waves.\n2. **Write-through synchronous cache population on every catalog edit**:\n   - Complicates bulk nightly imports and fails to protect against Redis shard restarts or cold-key eviction.\n3. **Jittered TTLs + Singleflight Coalescing + Shadow Stale-While-Revalidate Keys**:\n   - Combines probabilistic expiration spread, in-JVM deduplication of concurrent misses, and graceful stale serving during DB distress.\n\n## Decision\ncatalog-cache-service and all read-heavy Redis consumers must implement three defensive layers:\n1. **Mandatory TTL Jitter and Probabilistic Early Refresh**: All bulk or scheduled Redis writes must apply +/-20% randomized TTL jitter (e.g., 3000–4200s instead of uniform 3600s) alongside XFetch probabilistic early recomputation for hot keys.\n2. **Per-Key Singleflight Request Coalescing**: Concurrent virtual threads requesting the same missing `catalog:sku:<id>` key within a pod share a single `CompletableFuture` origin fetch, collapsing hundreds of duplicate SQL queries into one.\n3. **Dual-Window Stale-While-Revalidate Storage**: Each logical entry stores a soft logical expiration timestamp inside its JSON payload while setting the Redis physical `EXPIRE` TTL 15 minutes longer. If aurora-pg-prod-core is degraded or its Resilience4j circuit breaker is `OPEN`, the service returns the stale payload tagged with `X-Data-Freshness: stale` (RB-2003, PRD-4003).\n\n## Consequences\n- Origin PostgreSQL read replicas remain insulated from synchronized key expirations and crawler bursts.\n- Operational runbook RB-2003 can force immediate stale fallback via dynamic feature flags without flushing Redis.\n- Memory consumption increases modestly (~8%) due to retained shadow keys during the extra 15-minute grace window.\n\n## Trade-offs\nServing stale data during origin brownouts trades strict read-after-write consistency for high availability. Checkout finalization continues validating authoritative line-item prices against the primary transaction path so stale catalog reads cannot cause billing discrepancies."
+  },
+  {
+    "id": "ADR-3004",
+    "title": "Transactional Outbox and Durable Idempotency for Kafka Event Processing",
+    "document_type": "adr",
+    "service": "order-processor",
+    "created_at": "2026-03-15",
+    "updated_at": "2026-07-28",
+    "severity": null,
+    "status": "accepted",
+    "author": "Kenji Takahashi",
+    "tags": [
+      "kafka",
+      "idempotency",
+      "outbox",
+      "postgresql",
+      "consumer-lag",
+      "rebalance"
+    ],
+    "access_groups": [
+      "engineering",
+      "architecture",
+      "data-platform"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/ADR-3004",
+    "summary": "Mandates PostgreSQL transactional outbox publishing, durable deduplication tables paired with Redis fast-path caching, and CooperativeStickyAssignor to prevent duplicate events during Kafka consumer lag.",
+    "content": "## Context\norder-processor consumes fulfillment commands from Kafka topic orders.events.v2, updates order_ledgers in PostgreSQL, and publishes downstream shipment events consumed by notification-dispatcher. Relying purely on Kafka's at-least-once consumer loop with short-lived Redis SETNX deduplication failed during INC-1002 when PostgreSQL lock contention triggered a two-hour consumer lag and rebalance storm, causing duplicate fulfillment webhooks once Redis keys expired.\n\n## Constraints\n- Downstream merchant webhooks and billing triggers require effective exactly-once side effects despite at-least-once Kafka delivery.\n- Consumer lag recovery windows can exceed 2–4 hours during database incidents or DLQ replays.\n- Partition rebalancing must avoid global stop-the-world consumption pauses across 32 partitions.\n\n## Options Considered\n1. **Kafka Transactions (`isolation.level=read_committed`) only**:\n   - Protects Kafka-to-Kafka hops, but cannot span atomic commits across external PostgreSQL tables without distributed two-phase commit (XA) overhead.\n2. **Redis-only idempotency keys with extended 7-day TTL**:\n   - Risky under Redis eviction pressure or regional failover; lacks transactional atomicity with PostgreSQL `order_ledgers` state changes.\n3. **Transactional Outbox + Durable PostgreSQL Deduplication + Redis Fast-Path + Cooperative Rebalancing**:\n   - Guarantees atomic state-and-event persistence with fast-path caching and minimal rebalance disruption.\n\n## Decision\nAll Kafka-backed stateful services in KestrelCloud must adopt:\n1. **Durable Idempotency Ledger**: Insert `(event_id, consumer_group)` into a partitioned PostgreSQL table `processed_event_ids` with a `PRIMARY KEY` constraint inside the exact same ACID transaction as the business mutation (`order_ledgers`). Redis (`SETNX` 24h TTL) remains solely an optimization cache to short-circuit obvious rapid duplicates before hitting PostgreSQL.\n2. **Transactional Outbox**: Outbound domain events are written to `outbox_events` in the same PostgreSQL transaction and relayed asynchronously to Kafka by a Debezium/polling publisher, eliminating dual-write split-brain.\n3. **Cooperative Sticky Rebalancing & Bounded Poll Batches**: Consumers must configure `partition.assignment.strategy=CooperativeStickyAssignor`, `max.poll.records=50`, and `max.poll.interval.ms=600000` so slow batches do not evict healthy consumers (RB-2002).\n\n## Consequences\n- Eliminates duplicate downstream fulfillment emissions even during multi-hour backlog recovery or `orders.dlq.v2` replay (PRD-4002).\n- `processed_event_ids` requires automated daily range-partition dropping after 30 days via `pg_partman` to control PostgreSQL storage and B-tree index bloat.\n- Outbox relay lag (`outbox_events_unpublished_age_seconds`) becomes a monitored Tier-1 SLI alongside `kafka_consumergroup_lag`.\n\n## Trade-offs\nAdding a uniqueness insert per consumed event introduces ~1.5 ms of PostgreSQL primary-key index write overhead per message and couples consumer throughput to database write IOPS, which is an acceptable cost compared to merchant reconciliation incidents caused by duplicate fulfillment events. Partitioning `processed_event_ids` by ingestion day ensures vacuum overhead stays bounded even above 50 million weekly events."
+  },
+  {
+    "id": "ADR-3005",
+    "title": "Dual-Key JWKS Rotation Window and Active-Active Multi-Region Auth State Architecture",
+    "document_type": "adr",
+    "service": "auth-token-service",
+    "created_at": "2025-11-28",
+    "updated_at": "2026-11-06",
+    "severity": null,
+    "status": "accepted",
+    "author": "Elena Rostova",
+    "tags": [
+      "oauth2",
+      "jwt",
+      "jwks",
+      "multi-region",
+      "aws",
+      "security"
+    ],
+    "access_groups": [
+      "engineering",
+      "architecture",
+      "security"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/ADR-3005",
+    "summary": "Defines zero-downtime RSA/ECDSA JWKS key rotation overlap rules, short-lived stateless access tokens, and active-active DynamoDB Global Tables for multi-region refresh token state.",
+    "content": "## Context\nKestrelCloud operates across AWS us-east-1 and us-west-2, authenticating over 250 million daily REST API calls via OAuth2 Bearer JWTs issued by auth-token-service and verified locally at edge-gateway. Cryptographic signing key rotations and cross-region failovers must not invalidate active customer sessions or introduce cross-region synchronous auth latency on every API request.\n\n## Constraints\n- edge-gateway verifies JWTs locally at <2 ms p99 without making per-request RPC calls to auth-token-service.\n- Access tokens must remain short-lived to limit blast radius while refresh tokens require immediate global revocation on logout or compromise.\n- Regional failover from us-east-1 to us-west-2 must preserve seamless token refresh continuity.\n\n## Options Considered\n1. **Opaque tokens with centralized Redis introspection on every API call**:\n   - Adds cross-region network RTT and makes auth-token-service Redis a global single point of failure.\n2. **Stateless JWTs with regional Redis replication for refresh tokens**:\n   - Async Redis replication lags during sudden AWS networking degradation, causing refresh failures post-failover (later experienced in INC-1008 before full migration).\n3. **Short-lived JWTs + Mandatory 24h Dual-Key JWKS Overlap + DynamoDB Global Tables**:\n   - Decouples high-volume access verification from global consensus while keeping refresh state active-active.\n\n## Decision\nWe establish the following identity architecture:\n1. **Three-Phase Key Rotation Protocol**: KMS signing key rotation must (a) publish the new public key to `/.well-known/jwks.json` at least 2 hours before signing with it, (b) enforce a mandatory 24-hour dual-key overlap window where both old and new `kid` public keys remain published, and (c) only retire the old public key after `max_access_ttl + clock_skew_grace`. (Bypassing step (b) directly caused INC-1005.)\n2. **Gateway JWKS Refresh Discipline**: edge-gateway caches JWKS for 15 minutes with singleflight background refresh and throttled on-demand refresh (max 1 per 30s) on encountering an unrecognized `kid`.\n3. **Token Lifetimes and Multi-Region Revocation Store**: Access JWTs expire in 10 minutes (`exp - iat = 600s`) with +/-30s clock skew tolerance. Refresh tokens and revocation tombstones are persisted in AWS DynamoDB Global Tables across `us-east-1` and `us-west-2` for active-active sub-second replication (RB-2005).\n\n## Consequences\n- Access validation remains purely local in edge-gateway memory during regional outages.\n- Automated CI policy checks now block any KMS rotation script lacking dual-key overlap enforcement.\n\n## Trade-offs\nShort 10-minute access tokens increase refresh-endpoint traffic slightly (~3x compared to 30-minute tokens) and allow up to a 10-minute window before a revoked session's already-minted access token expires unless explicit edge blocklists are invoked."
+  },
+  {
+    "id": "PRD-4001",
+    "title": "Automated Deployment Guardrails and Post-Deploy Anomaly Rollback Gate",
+    "document_type": "prd",
+    "service": "customer-api",
+    "created_at": "2026-09-25",
+    "updated_at": "2026-10-08",
+    "severity": null,
+    "status": "approved",
+    "author": "Hannah Al-Mansoor",
+    "tags": [
+      "ci-cd",
+      "rollback",
+      "canary",
+      "hikaricp",
+      "oauth2",
+      "readiness-probe"
+    ],
+    "access_groups": [
+      "engineering",
+      "product",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/PRD-4001",
+    "summary": "Product requirements for Argo Rollouts automated canary gates that abort and roll back deployments within 90 seconds on HikariCP pool saturation, p99 latency spikes, or 401 auth bursts.",
+    "content": "## Problem Statement\nDuring INC-1001 and INC-1005, faulty deployments and key-manifest rollouts propagated across 100% of production pods before human operators noticed Prometheus alerts and executed manual `kubectl rollout undo` commands. Manual detection and remediation took 17–25 minutes, turning localized regressions into SEV-1 customer outages. Engineering teams need automated progressive delivery guardrails that detect backend resource saturation and auth anomalies early in canary stages.\n\n## Goals\n- Reduce time-to-rollback for regression-inducing deployments from 20+ minutes to under 90 seconds.\n- Catch database connection pool saturation (`hikaricp_connections_pending`), HTTP 401/503 surges, and p99 latency regressions at 5% canary traffic weight before full fleet promotion.\n- Integrate directly with existing Argo Rollouts and Prometheus metric pipelines across all Java 21 Spring Boot services.\n\n## Non-Goals\n- Replacing manual incident command overrides during multi-region infrastructure failovers.\n- Automatically generating SQL index migrations or code patches.\n\n## Requirements\n1. Every production microservice deployment must execute a two-step canary progression (5% traffic for 3 minutes, 25% traffic for 5 minutes) evaluated by an Argo `AnalysisTemplate`.\n2. Rollback triggers must evaluate service-specific SLIs alongside infrastructure saturation signals:\n   - `hikaricp_connections_pending` > 15 sustained for 60 seconds on canary pods.\n   - HTTP 5xx rate > 1.0% or HTTP 401 rate delta > +2.0% over baseline.\n   - p99 request latency > 2.5x trailing 1-hour baseline.\n3. Readiness probes must remain isolated from downstream database health checks (ADR-3002) so canary pods fail cleanly on metrics rather than kubelet probe thrashing.\n\n## Functional Behavior\nWhen an `AnalysisRun` breaches any threshold, Argo Rollouts immediately shifts 100% traffic back to the stable ReplicaSet, marks the rollout `Degraded`, posts a structured diff and failing Prometheus query snapshot to `#deployments-alerts`, and opens a linked remediation ticket referencing relevant runbooks (RB-2001, RB-2005).\n\n## Non-Functional Requirements\n- Canary evaluation polling interval: <= 15 seconds against regional Prometheus federation endpoints.\n- Zero false-positive rollbacks during normal HPA pod scale-up events (45-second warmup grace period post-Ready).\n- Audit log retention of all automated abort decisions, git commit SHAs, and metric snapshots for 180 days.\n\n## Acceptance Criteria\n- Simulated unindexed SQL deployment in staging (mirroring INC-1001) triggers automated rollback within 90 seconds at 5% canary weight without saturating stable pods or triggering readiness probe evictions.\n- Simulated JWKS mismatch (mirroring INC-1005) aborts promotion within 60 seconds due to the HTTP 401 delta threshold.\n- SRE and release engineers can pause or bypass the gate only with dual-approver RBAC audit logging and mandatory post-override review."
+  },
+  {
+    "id": "PRD-4002",
+    "title": "Multi-Region Active-Passive Failover Orchestrator and Event Replay Console",
+    "document_type": "prd",
+    "service": "order-processor",
+    "created_at": "2026-11-12",
+    "updated_at": "2026-11-24",
+    "severity": null,
+    "status": "approved",
+    "author": "Hannah Al-Mansoor",
+    "tags": [
+      "multi-region",
+      "failover",
+      "kafka",
+      "dlq",
+      "idempotency",
+      "hikaricp"
+    ],
+    "access_groups": [
+      "engineering",
+      "product",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/PRD-4002",
+    "summary": "Defines an automated multi-region failover orchestrator that verifies Aurora writer promotion and drains stale HikariCP pools, paired with an idempotent Kafka DLQ replay console.",
+    "content": "## Problem Statement\nPostmortems INC-1002 and INC-1008 exposed two costly operational gaps: (1) manual multi-region failover between us-east-1 and us-west-2 left stale HikariCP TCP sockets pointed at demoted read-only PostgreSQL nodes, and (2) recovering Kafka dead-letter queues (`orders.dlq.v2`) after consumer lag storms required error-prone CLI commands with risk of duplicate fulfillment events.\n\n## Goals\n- Orchestrate deterministic us-east-1 <-> us-west-2 failover under 3 minutes with zero stale read-only write errors.\n- Provide a self-service SRE console for inspecting, filtering, and rate-limited replaying of `orders.dlq.v2` events safely.\n- Surface real-time consumer lag, idempotency deduplication hits, and regional database writer status in one workflow.\n\n## Non-Goals\n- Full active-active multi-primary PostgreSQL writes across regions (Aurora Global Database remains active-passive for writes).\n- Bypassing durable database deduplication checks during replay.\n\n## Requirements\n1. **Failover Pre-Flight & Cutover Sequence**:\n   - Promote target Aurora Global Database cluster and poll `pg_is_in_recovery() = false` across all writer endpoints.\n   - Trigger coordinated rolling pool drain (`POST /actuator/hikari/evict` or staged pod rotation) across `billing-engine` and `customer-api` before shifting 100% Route53 traffic.\n   - Validate DynamoDB Global Table replication currency for `auth-token-service` (ADR-3005).\n2. **Idempotent DLQ Replay Console**:\n   - Inspect failed Kafka message headers, exception stack traces, and W3C `traceparent` IDs.\n   - Require confirmation that `processed_event_ids` table enforcement (ADR-3004) is healthy before initiating replay.\n   - Support throttled replay rates (100 to 2,000 events/sec) with automatic pause if `kafka_consumergroup_lag` exceeds 50,000.\n\n## Functional Behavior\nOperators select a target failover direction or DLQ replay batch in the internal SRE Portal. The orchestrator runs automated pre-checks, streams live step status over Server-Sent Events, pauses automatically if `kafka_consumergroup_lag` breaches safety bounds, and aborts safely if Aurora writer promotion fails or consumer lag spikes mid-replay (referencing RB-2001 and RB-2002). Each completed action writes an immutable run summary linking Prometheus snapshots and trace IDs.\n\n## Non-Functional Requirements\n- Orchestrator workflow state persisted durably in PostgreSQL so operator browser disconnects never interrupt an in-flight failover or DLQ batch.\n- RBAC restricted to `sre-oncall` and `platform-admin` groups with hardware MFA verification and immutable audit trails.\n- Quarterly automated Chaos GameDay dry-run mode supported in staging without mutating production DNS or Aurora clusters.\n\n## Acceptance Criteria\n- Regional failover drill between `eks-prod-us-east-1a` and `eks-prod-us-west-2a` completes end-to-end in <= 180 seconds with 0 `PSQLException: read-only transaction` errors.\n- Replaying 10,000 duplicate `orders.dlq.v2` records emits 0 duplicate downstream webhook notifications and maintains p99 consumer commit latency under 250 ms."
+  },
+  {
+    "id": "PRD-4003",
+    "title": "Graceful Degradation Mode and Cache Health Telemetry for Catalog APIs",
+    "document_type": "prd",
+    "service": "catalog-cache-service",
+    "created_at": "2026-08-20",
+    "updated_at": "2026-09-02",
+    "severity": null,
+    "status": "approved",
+    "author": "Priya Nair",
+    "tags": [
+      "graceful-degradation",
+      "redis",
+      "cache-stampede",
+      "telemetry",
+      "circuit-breaker"
+    ],
+    "access_groups": [
+      "engineering",
+      "product",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/PRD-4003",
+    "summary": "Product specification for automatic stale-while-revalidate degradation mode, X-Data-Freshness headers, and cache stampede early-warning dashboards in catalog-cache-service.",
+    "content": "## Problem Statement\nDuring INC-1003, synchronized Redis key expirations forced catalog-cache-service to hammer aurora-pg-prod-core read replicas, causing HTTP 504 timeouts across merchant storefronts. Even though stale pricing metadata would have kept storefronts browsing smoothly, the service lacked automated degradation switches, observability into singleflight coalescing, and standardized freshness signaling to callers.\n\n## Goals\n- Maintain >= 99.95% availability for catalog read APIs even during Redis cache stampedes or PostgreSQL read-replica outages.\n- Automatically engage stale-while-revalidate serving (ADR-3003) when origin latency or error budgets degrade.\n- Give downstream storefronts and SREs transparent visibility into data freshness and cache health.\n\n## Non-Goals\n- Serving stale inventory counts inside final checkout reservation mutations (which still require authoritative primary DB validation).\n- Modifying Redis Cluster shard topology.\n\n## Requirements\n1. **Automatic & Manual Degradation Modes**:\n   - Automatically serve shadow stale Redis keys when the origin PostgreSQL Resilience4j circuit breaker transitions to `OPEN` or read latency exceeds 400 ms p95.\n   - Support instant manual override via dynamic flag `catalog.degradation.stale-fallback` (RB-2003).\n2. **Freshness Response Contract**:\n   - Responses served from shadow cache must include HTTP header `X-Data-Freshness: stale` and `X-Cache-Age-Seconds: <int>`.\n   - Fresh origin or non-expired cache responses return `X-Data-Freshness: fresh`.\n3. **Cache Health Telemetry**:\n   - Export Prometheus metrics for `catalog_singleflight_dedup_total`, `catalog_stale_fallback_served_total`, and `catalog_ttl_jitter_spread_seconds`.\n   - Alert when any bulk catalog import job writes >1,000 keys sharing identical TTL buckets.\n\n## Functional Behavior\nWhen origin database queries time out or trip the Resilience4j circuit breaker, catalog-cache-service checks for shadow entries retained 15 minutes beyond logical expiration. If present, it returns HTTP 200 with `X-Data-Freshness: stale` and `X-Cache-Age-Seconds`, allowing merchant storefronts to render product pages seamlessly while firing a warning alert for SRE triage via RB-2003. Singleflight coalescing ensures that only one background refresh query reaches PostgreSQL per SKU per expiration window.\n\n## Non-Functional Requirements\n- Overhead of singleflight coalescing and freshness header injection < 0.5 ms per request at 65,000 req/s cluster throughput.\n- Shadow cache fallback lookup p99 <= 5 ms across Redis Cluster shards.\n- Automated alert routing to `#sre-catalog-alerts` whenever stale fallback responses exceed 2% of total traffic for > 2 minutes.\n\n## Acceptance Criteria\n- Under simulated 100% cache cold-miss storm of 20,000 req/s on 200 hot SKUs, aurora-pg-prod-core receives <= 1 SQL query per SKU per refresh interval.\n- Disconnecting aurora-pg-prod-core read replica produces 0% HTTP 5xx errors for cached SKUs while returning `X-Data-Freshness: stale` and preserving checkout accuracy."
+  },
+  {
+    "id": "PRD-4004",
+    "title": "End-to-End Async Trace Correlation and Continuous JFR Thread-Pinning Profiling",
+    "document_type": "prd",
+    "service": "telemetry-collector",
+    "created_at": "2026-10-18",
+    "updated_at": "2026-11-01",
+    "severity": null,
+    "status": "approved",
+    "author": "Nadia Okafor",
+    "tags": [
+      "distributed-tracing",
+      "opentelemetry",
+      "virtual-threads",
+      "jfr",
+      "cpu-throttling",
+      "observability"
+    ],
+    "access_groups": [
+      "engineering",
+      "product",
+      "sre",
+      "observability"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/PRD-4004",
+    "summary": "Establishes mandatory W3C traceparent propagation across Kafka and Java 21 virtual threads, unthrottled OTel collector autoscaling, and automated JFR pinning detection.",
+    "content": "## Problem Statement\nIncidents INC-1004 and INC-1007 highlighted critical blind spots in KestrelCloud's observability stack: Java 21 virtual-thread `@Async` executors silently dropped W3C `traceparent` headers before Kafka publishing, CFS CPU throttling caused `telemetry-collector` to drop 62% of spans during traffic bursts, and engineers lacked automated detection of carrier-thread pinning (`jdk.VirtualThreadPinned`) and `ThreadLocal` heap bloat.\n\n## Goals\n- Achieve >= 99.9% end-to-end distributed trace continuity across HTTP ingress, virtual-thread async tasks, and Kafka consumers.\n- Eliminate span drops caused by `telemetry-collector` Kubernetes CPU throttling.\n- Detect Java 21 virtual-thread pinning regressions in staging and production before they trigger OOMKilled or latency outages.\n\n## Non-Goals\n- Storing 100% unsampled debug payloads indefinitely (tail-based sampling policies remain 10% for healthy 200s, 100% for errors/slow traces).\n- Replacing Prometheus metrics with trace-derived counters for core alerting.\n\n## Requirements\n1. **Mandatory Trace Context Propagation**:\n   - Shared platform Spring Boot starter must auto-configure `ContextExecutorService` and `KafkaTemplate` header injectors so `traceparent` and `X-Correlation-ID` survive virtual-thread boundaries (ADR-3001).\n   - Synthetic canary probe runs every 60 seconds from `edge-gateway` -> `order-processor` -> `notification-dispatcher` and asserts single-trace-ID stitching in Grafana Tempo.\n2. **Unthrottled Telemetry Pipeline**:\n   - `telemetry-collector` HPA scales on `otelcol_receiver_accepted_spans` and memory utilization with `limits.cpu` set >= 4x `requests.cpu` (RB-2004).\n   - Tail-sampling workers export dropped-span SLO alerts if ingestion loss exceeds 0.5%.\n3. **Continuous JFR Pinning & Allocation Profiling**:\n   - Enable lightweight JFR event streaming (`jdk.VirtualThreadPinned` threshold 20 ms) exporting `jfr_virtual_thread_pinned_events_total` to Prometheus and capturing stack traces on burst > 10 events/sec.\n\n## Functional Behavior\nWhen any Java 21 service exhibits virtual-thread pinning above threshold or loses W3C `traceparent` propagation across Kafka boundaries, the observability platform fires a diagnostic alert linking the offending Java class and line number from JFR directly to the deployment commit SHA. Simultaneously, `telemetry-collector` autoscaling reacts to span backlog spikes before memory_limiter drops batches, preserving trace completeness during high-severity incidents.\n\n## Non-Functional Requirements\n- Continuous JFR profiling overhead < 1.5% CPU and < 32 MiB resident memory per JVM pod.\n- Trace stitching verification query latency < 5 seconds across Grafana Tempo partitions.\n- Collector `otelcol_exporter_send_failed_spans` loss ratio < 0.1% at 300,000 spans/sec sustained burst.\n\n## Acceptance Criteria\n- Synthetic end-to-end checkout test shows 100% connected spans across `edge-gateway`, `order-processor`, and `notification-dispatcher` under virtual-thread `@Async` execution.\n- Injecting a `synchronized` blocking sleep inside staging virtual threads triggers `jfr_virtual_thread_pinned_events_total` alert within 60 seconds and captures offending stack frames."
+  },
+  {
+    "id": "PRD-4005",
+    "title": "Adaptive Tenant Rate Limiting, Quota Headers, and Circuit-Breaker Backpressure",
+    "document_type": "prd",
+    "service": "edge-gateway",
+    "created_at": "2026-07-02",
+    "updated_at": "2026-07-15",
+    "severity": null,
+    "status": "approved",
+    "author": "Tomasz Kowalski",
+    "tags": [
+      "rate-limiting",
+      "quota",
+      "circuit-breaker",
+      "resilience4j",
+      "graceful-degradation",
+      "edge-gateway"
+    ],
+    "access_groups": [
+      "engineering",
+      "product",
+      "sre"
+    ],
+    "source_url": "https://confluence.example.invalid/docs/PRD-4005",
+    "summary": "Product requirements for fail-closed per-tenant token-bucket rate limiting, standard X-RateLimit-Remaining/Retry-After headers, and adaptive shedding when downstream circuit breakers trip.",
+    "content": "## Problem Statement\nDuring INC-1006, an unmapped tenant tier in edge-gateway bypassed Redis token-bucket enforcement, enabling a single partner batch job to flood billing-engine at 45,000 req/s and trip shared circuit breakers for all other customers. Furthermore, callers lacked standard rate-limit headers (`X-RateLimit-Remaining`, `Retry-After`) to self-throttle before hitting hard failures.\n\n## Goals\n- Guarantee multi-tenant noisy-neighbor isolation by failing closed to conservative default quotas on unknown tiers.\n- Expose industry-standard quota telemetry headers on all REST responses so well-behaved SDKs back off proactively.\n- Couple edge-gateway load shedding dynamically to downstream Resilience4j circuit breaker states.\n\n## Non-Goals\n- Implementing complex usage-based billing metering inside the edge rate-limiting Lua script.\n- Replacing DDoS volumetric protection at AWS WAF / CloudFront.\n\n## Requirements\n1. **Fail-Closed Per-Tenant Token Buckets**:\n   - Redis Lua token-bucket script must enforce tier quotas (`standard`: 500 req/s, `growth`: 1,500 req/s, `enterprise`: 2,500 req/s, `enterprise_v2`: 5,000 req/s) and fall back to `default_safe_tier` (250 req/s) if any tier key is missing or malformed.\n   - Support hot-reloaded emergency tenant overrides (`tenant_quota_override:<tenant_id>`) per RB-2006.\n2. **Standard Rate-Limit Response Headers**:\n   - Every authenticated REST response must include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`.\n   - Throttled requests return HTTP `429 Too Many Requests` with `Retry-After: <seconds>` and structured JSON error body `ERR_TENANT_QUOTA_EXCEEDED`.\n3. **Circuit-Breaker Backpressure Coupling**:\n   - When downstream `resilience4j_circuitbreaker_state` enters `OPEN` (ADR-3002), edge-gateway immediately sheds non-essential/bulk routes with HTTP 503 + `Retry-After: 30` and suppresses internal retry attempts.\n\n## Functional Behavior\nIncoming requests pass through the edge-gateway Redis token-bucket filter before upstream routing. If a tenant exhausts tokens or a downstream service circuit opens, edge-gateway returns actionable HTTP 429 or 503 backoff headers immediately without consuming downstream threads, Resilience4j retry budgets, or PostgreSQL connections. Unrecognized tier identifiers deterministically resolve to `default_safe_tier` while emitting an audit metric (`gateway_unmapped_tier_fallback_total`) for platform engineering follow-up.\n\n## Non-Functional Requirements\n- Rate-limit Lua script execution and header injection added latency <= 1.5 ms p99.\n- Graceful fallback to bounded in-memory Caffeine token buckets if Redis Cluster becomes temporarily unreachable.\n- Zero memory growth from dynamic per-tenant buckets via automatic Redis key TTL expiration.\n\n## Acceptance Criteria\n- Unmapped tenant tier attribute (mirroring `enterprise_v2` gap in INC-1006) defaults strictly to 250 req/s instead of bypassing rate limits.\n- Burst load of 40,000 req/s from a single tenant returns HTTP 429 with `Retry-After` and `X-RateLimit-Remaining: 0` while neighboring tenants maintain < 50 ms p99 latency and healthy billing-engine circuit breakers."
+  }
+]

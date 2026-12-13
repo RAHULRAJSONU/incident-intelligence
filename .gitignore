@@ -1,0 +1,56 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+*.pyc
+*.pyo
+*.class
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments and venv
+.venv
+venv/
+ENV/
+env/
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# Linting and type checking
+.mypy_cache/
+.ruff_cache/
+.pylint_cache/
+
+# Reports and logs
+reports/
+*.log
+logs/
+
+# uv
+uv.lock
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.swp
+*~

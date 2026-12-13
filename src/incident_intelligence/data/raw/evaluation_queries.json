@@ -1,0 +1,523 @@
+[
+  {
+    "query_id": "Q-001",
+    "query": "What caused SQLTransientConnectionException HikariPool-1 request timed out after 30000ms in customer-api v4.18.2?",
+    "relevant_document_ids": [
+      "INC-1001",
+      "RB-2001"
+    ],
+    "expected_answer_facts": [
+      "unindexed JPA query on customer_sessions filtering by tenant_uuid and session_state",
+      "HikariCP maximum-pool-size of 30 exhausted across all pods",
+      "edge-gateway Resilience4j retries with maxAttempts=5 amplified traffic 4.6x"
+    ],
+    "query_type": "keyword",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-002",
+    "query": "Why did billing-engine pods crash with Exit Code 137 OOMKilled and jdk.VirtualThreadPinned events?",
+    "relevant_document_ids": [
+      "INC-1004",
+      "RB-2004"
+    ],
+    "expected_answer_facts": [
+      "ThreadLocal<DecimalFormatCache> retained 64 KB buffers across non-pooled Java 21 virtual threads",
+      "synchronized block around legacy PDF I/O pinned carrier platform threads at 920 events/sec",
+      "Kubernetes limits.cpu 1000m caused CFS throttling of G1GC concurrent mark threads"
+    ],
+    "query_type": "keyword",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-003",
+    "query": "What triggered JWT_ERR_INVALID_SIGNATURE and JWT_ERR_EXPIRED with kid kestrel-rs256-2026-05?",
+    "relevant_document_ids": [
+      "INC-1005",
+      "RB-2005"
+    ],
+    "expected_answer_facts": [
+      "KMS rotation script set previousKeyGraceHours=0 and removed kestrel-rs256-2026-04 prematurely from /.well-known/jwks.json",
+      "edge-gateway held a stale 3600-second Caffeine cache of the old JWKS",
+      "Chrony NTP clock drift of +95 seconds caused nbf and exp rejections"
+    ],
+    "query_type": "keyword",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-004",
+    "query": "Why did PSQLException cannot execute INSERT in a read-only transaction occur during us-west-2 Aurora failover?",
+    "relevant_document_ids": [
+      "INC-1008",
+      "RB-2001"
+    ],
+    "expected_answer_facts": [
+      "HikariCP maxLifetime=1800000 ms and keepaliveTime=0 kept stale TCP sockets pointed at the demoted read-only instance",
+      "Aurora Global Database promotion took 4 minutes 20 seconds after Route53 shifted traffic",
+      "fix requires rolling restart or lowering maxLifetime to 300000 ms with targetServerType=primary"
+    ],
+    "query_type": "keyword",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-005",
+    "query": "How does ADR-3004 prevent duplicate events on orders.events.v2 and orders.dlq.v2?",
+    "relevant_document_ids": [
+      "ADR-3004",
+      "RB-2002"
+    ],
+    "expected_answer_facts": [
+      "durable PostgreSQL processed_event_ids table with PRIMARY KEY constraint in the same ACID transaction as order_ledgers",
+      "transactional outbox table outbox_events relayed to Kafka",
+      "CooperativeStickyAssignor with max.poll.records=50 and max.poll.interval.ms=600000"
+    ],
+    "query_type": "keyword",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-006",
+    "query": "What Resilience4j circuit breaker and retry settings are standardized in ADR-3002?",
+    "relevant_document_ids": [
+      "ADR-3002"
+    ],
+    "expected_answer_facts": [
+      "maxAttempts=2 at edge-gateway only with full jitter randomizedWaitFactor=0.5 and 10% retry budget",
+      "slidingWindowSize=100, failureRateThreshold=50, slowCallDurationThreshold=2000ms, waitDurationInOpenState=30s",
+      "decouple /actuator/health/readiness from db and redis health indicators"
+    ],
+    "query_type": "keyword",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-007",
+    "query": "Which Prometheus metrics and Argo Rollouts thresholds trigger automatic rollback in PRD-4001?",
+    "relevant_document_ids": [
+      "PRD-4001"
+    ],
+    "expected_answer_facts": [
+      "hikaricp_connections_pending > 15 sustained for 60 seconds",
+      "HTTP 5xx rate > 1.0% or HTTP 401 rate delta > +2.0% over baseline",
+      "p99 request latency > 2.5x trailing 1-hour baseline with rollback within 90 seconds"
+    ],
+    "query_type": "keyword",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-008",
+    "query": "Why did telemetry-collector drop 62% of OTLP spans and lose W3C traceparent headers in INC-1007?",
+    "relevant_document_ids": [
+      "INC-1007",
+      "ADR-3001"
+    ],
+    "expected_answer_facts": [
+      "order-processor Java 21 virtual-thread @Async executor lacked Context.taskWrapping() / ContextSnapshot before KafkaTemplate.send()",
+      "telemetry-collector pods hit 78% Kubernetes CFS CPU throttling under 500m CPU limit",
+      "ContextExecutorService wrapper is mandated by ADR-3001"
+    ],
+    "query_type": "keyword",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-009",
+    "query": "What tenant tier quotas and fallback rules does PRD-4005 specify for edge-gateway Redis token buckets?",
+    "relevant_document_ids": [
+      "PRD-4005",
+      "INC-1006"
+    ],
+    "expected_answer_facts": [
+      "standard 500 req/s, growth 1,500 req/s, enterprise 2,500 req/s, enterprise_v2 5,000 req/s",
+      "missing or malformed tier attributes fail closed to default_safe_tier at 250 req/s",
+      "HTTP 429 responses include Retry-After and X-RateLimit-Remaining headers"
+    ],
+    "query_type": "keyword",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-010",
+    "query": "Why were incoming customer API requests piling up waiting for database access after the September release?",
+    "relevant_document_ids": [
+      "INC-1001",
+      "RB-2001"
+    ],
+    "expected_answer_facts": [
+      "full table scan on customer_sessions held connections open and saturated the 30-connection pool",
+      "queued threads waiting for a connection exceeded 420 per pod",
+      "upstream gateway retries multiplied load while health checks evicted pods"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-011",
+    "query": "How can repeated downstream calls from callers overwhelm an already slow microservice?",
+    "relevant_document_ids": [
+      "INC-1001",
+      "INC-1006",
+      "ADR-3002",
+      "RB-2006"
+    ],
+    "expected_answer_facts": [
+      "uncoordinated or unjittered synchronous retries amplify traffic 3x to 5x during backend slowdowns",
+      "internal services retrying against open circuit breakers prevent downstream recovery",
+      "capping retries at the edge with jitter and honoring fast-fail circuit states prevents cascades"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-012",
+    "query": "What happens when slow message processing stalls our order event stream and causes customers to receive duplicate shipment alerts?",
+    "relevant_document_ids": [
+      "INC-1002",
+      "RB-2002",
+      "ADR-3004"
+    ],
+    "expected_answer_facts": [
+      "database row-lock contention slows batch commits past the poll timeout and triggers consumer group rebalances",
+      "short-lived 15-minute Redis deduplication keys expire before the backlog clears",
+      "uncommitted offsets cause replayed partitions to emit duplicate webhook events"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-013",
+    "query": "Why did thousands of cached product entries vanishing at the same moment bring the read database to its knees?",
+    "relevant_document_ids": [
+      "INC-1003",
+      "ADR-3003",
+      "RB-2003"
+    ],
+    "expected_answer_facts": [
+      "bulk midnight import assigned an identical 3600-second expiration with zero randomness",
+      "concurrent misses for top SKUs bypassed cache simultaneously and drove replica CPU to 99%",
+      "request coalescing, randomized TTL spread, and stale fallback keys prevent origin overload"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-014",
+    "query": "Why did switching to lightweight Java threads cause our billing containers to run out of RAM and get killed by Kubernetes?",
+    "relevant_document_ids": [
+      "INC-1004",
+      "ADR-3001",
+      "RB-2004"
+    ],
+    "expected_answer_facts": [
+      "ephemeral lightweight threads are not pooled so thread-scoped 64 KB formatter buffers accumulated uncontrollably in heap",
+      "synchronized I/O blocks pinned carrier OS threads",
+      "tight container CPU quotas starved garbage collection marking threads until Old Gen overflowed"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-015",
+    "query": "Why couldn't engineers link an API gateway request to the background notification worker logs during the April slowdown?",
+    "relevant_document_ids": [
+      "INC-1007",
+      "ADR-3001",
+      "PRD-4004"
+    ],
+    "expected_answer_facts": [
+      "thread-bound tracing identifiers were dropped across async virtual-thread handoffs prior to Kafka message publishing",
+      "telemetry collector pods were CPU-throttled and discarded 62% of incoming span batches",
+      "wrapping async executors with context propagation preserves end-to-end trace stitching"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-016",
+    "query": "How does our catalog service keep serving storefronts gracefully when the backing PostgreSQL replica is struggling?",
+    "relevant_document_ids": [
+      "ADR-3003",
+      "PRD-4003",
+      "RB-2003"
+    ],
+    "expected_answer_facts": [
+      "Redis stores shadow copies retained 15 minutes past soft logical expiration",
+      "when the database circuit opens or latency exceeds 400 ms, previously cached values are returned with X-Data-Freshness: stale",
+      "singleflight coalescing ensures at most one refresh query hits PostgreSQL per key"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-017",
+    "query": "Why should Kubernetes health checks ignore whether PostgreSQL or Redis is currently reachable?",
+    "relevant_document_ids": [
+      "INC-1001",
+      "ADR-3002"
+    ],
+    "expected_answer_facts": [
+      "coupling readiness probes to saturated database pools causes kubelet to mark healthy pods NotReady during outages",
+      "evicting pods shrinks available capacity and triggers cascading restarts",
+      "readiness endpoints should only check local JVM readiness while dependency checks belong on observability endpoints"
+    ],
+    "query_type": "semantic",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-018",
+    "query": "How do we stop a single noisy enterprise client from exhausting shared capacity for all other tenants?",
+    "relevant_document_ids": [
+      "INC-1006",
+      "PRD-4005",
+      "RB-2006"
+    ],
+    "expected_answer_facts": [
+      "unrecognized tenant tiers must fall back to a strict default quota cap instead of bypassing limits",
+      "edge rate limiters return HTTP 429 with Retry-After and X-RateLimit-Remaining headers",
+      "emergency per-tenant overrides and edge shedding protect downstream billing services"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-019",
+    "query": "Why did rotating our cryptographic signing keys lock legitimate users out across the entire platform?",
+    "relevant_document_ids": [
+      "INC-1005",
+      "ADR-3005",
+      "RB-2005"
+    ],
+    "expected_answer_facts": [
+      "the previous public verification key was removed immediately instead of keeping a 24-hour dual-key overlap",
+      "gateway instances cached the outdated JWKS list for an hour without refreshing on an unknown key ID",
+      "clock drift on token-minting nodes pushed token validity timestamps ahead of gateway clocks"
+    ],
+    "query_type": "semantic",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-020",
+    "query": "Why did switching DNS to our backup AWS region still leave subscription writes failing for half an hour?",
+    "relevant_document_ids": [
+      "INC-1008",
+      "RB-2001",
+      "PRD-4002"
+    ],
+    "expected_answer_facts": [
+      "persistent database pool connections stayed bound to the old demoted read-only IP despite DNS updates",
+      "long connection lifetimes without primary-writer verification routed writes to a read-only database",
+      "active-passive failover requires draining stale sockets and verifying pg_is_in_recovery() = false"
+    ],
+    "query_type": "semantic",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-021",
+    "query": "How do I diagnose and clear PostgreSQL blocking locks when HikariCP pending connections spike in production?",
+    "relevant_document_ids": [
+      "RB-2001"
+    ],
+    "expected_answer_facts": [
+      "check hikaricp_connections_pending and hikaricp_connections_acquire_seconds in Grafana/Prometheus",
+      "query pg_stat_activity and pg_blocking_pids(pid) to find long-running or idle-in-transaction blockers",
+      "terminate confirmed blocking PIDs with pg_terminate_backend or roll back recent deployments instead of raising maximum-pool-size"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-022",
+    "query": "What steps should an on-call engineer follow to stop a Kafka rebalance loop and safely replay orders.dlq.v2?",
+    "relevant_document_ids": [
+      "RB-2002"
+    ],
+    "expected_answer_facts": [
+      "inspect lag with kafka-consumer-groups.sh --describe --group order-fulfillment-v2",
+      "lower max.poll.records to 50, raise max.poll.interval.ms to 600000, and scale pods up to at most 32 partitions",
+      "clear downstream PostgreSQL locks first and verify processed_event_ids / Redis idempotency before replaying DLQ at <= 1,000 events/sec"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-023",
+    "query": "How do I triage a Java 21 service experiencing high latency and OOMKilled restarts under Kubernetes CPU throttling?",
+    "relevant_document_ids": [
+      "RB-2004"
+    ],
+    "expected_answer_facts": [
+      "compute CFS throttling ratio from container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total",
+      "capture jcmd Thread.dump_to_file and a 45s JFR trace for jdk.VirtualThreadPinned plus GC.class_histogram",
+      "raise limits.cpu >= 4x requests.cpu and temporarily set SPRING_THREADS_VIRTUAL_ENABLED=false if ThreadLocal leaks persist"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-024",
+    "query": "What immediate actions mitigate a Redis cache stampede without flushing Redis or overloading aurora-pg-prod-core?",
+    "relevant_document_ids": [
+      "RB-2003"
+    ],
+    "expected_answer_facts": [
+      "enable catalog.degradation.stale-fallback=true to serve shadow stale keys with X-Data-Freshness: stale",
+      "suspend nightly bulk catalog sync CronJob and run pre-warmer with --ttl-jitter-seconds=600",
+      "never run KEYS *, FLUSHDB, or FLUSHALL on production Redis primaries"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-025",
+    "query": "How should SREs respond to a sudden burst of HTTP 401 errors across edge-gateway after key rotation or failover?",
+    "relevant_document_ids": [
+      "RB-2005"
+    ],
+    "expected_answer_facts": [
+      "decode failing JWT header kid and compare against /.well-known/jwks.json and gateway /actuator/jwks-cache",
+      "check node_timex_offset_seconds and chronyc tracking for NTP clock drift > 5 seconds",
+      "restore missing prior public key to JWKS and refresh gateway caches in rolling batches of 5 pods"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-026",
+    "query": "How do I distinguish an external traffic spike from internal retry amplification at edge-gateway and recover an OPEN circuit breaker?",
+    "relevant_document_ids": [
+      "RB-2006"
+    ],
+    "expected_answer_facts": [
+      "compare gateway_requests_total against downstream http_server_requests_seconds_count (ratio > 1.5x shows retry amplification)",
+      "apply tenant_quota_override in Redis and toggle edge.retry.enabled=false to let downstream pools drain",
+      "do not force-close OPEN circuit breakers; wait for waitDurationInOpenState (30s) transition through HALF_OPEN after downstream stabilizes"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "medium"
+  },
+  {
+    "query_id": "Q-027",
+    "query": "Before running jcmd GC.heap_dump on an OOM-prone pod, what safety precaution must be taken?",
+    "relevant_document_ids": [
+      "RB-2004"
+    ],
+    "expected_answer_facts": [
+      "isolate the pod from the Kubernetes Service by removing its readiness label because GC.heap_dump causes a Stop-The-World pause",
+      "verify /tmp ephemeral storage has enough space to avoid node disk exhaustion and pod eviction"
+    ],
+    "query_type": "troubleshooting",
+    "difficulty": "easy"
+  },
+  {
+    "query_id": "Q-028",
+    "query": "Trace the full lifecycle from architectural rule violation to incident and automated CI/CD prevention for the customer-api v4.18.2 outage.",
+    "relevant_document_ids": [
+      "ADR-3002",
+      "INC-1001",
+      "RB-2001",
+      "PRD-4001"
+    ],
+    "expected_answer_facts": [
+      "edge-gateway violated ADR-3002 by using maxAttempts=5 unjittered retries and coupling readiness probes to PostgreSQL",
+      "INC-1001 unindexed query saturated HikariCP and triggered cascading pod evictions resolved via RB-2001 rollback",
+      "PRD-4001 introduced Argo Rollouts canary gates aborting within 90s when hikaricp_connections_pending > 15"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-029",
+    "query": "How did lessons from INC-1004 and INC-1007 reshape KestrelWorks' Java 21 virtual thread architecture and observability requirements?",
+    "relevant_document_ids": [
+      "INC-1004",
+      "INC-1007",
+      "ADR-3001",
+      "PRD-4004"
+    ],
+    "expected_answer_facts": [
+      "INC-1004 revealed ThreadLocal buffer OOMs, synchronized pinning, and G1GC CFS CPU throttling",
+      "INC-1007 showed virtual-thread @Async executors dropping W3C traceparent headers before Kafka publishing",
+      "ADR-3001 mandated ReentrantLock, ScopedValue, Context.taskWrapping(), and 4x CPU limits while PRD-4004 added continuous JFR pinning alerts and trace continuity probes"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-030",
+    "query": "Compare how KestrelWorks handles identity resilience across both key rotation failures and AWS multi-region failovers.",
+    "relevant_document_ids": [
+      "ADR-3005",
+      "INC-1005",
+      "INC-1008",
+      "RB-2005"
+    ],
+    "expected_answer_facts": [
+      "ADR-3005 requires 24h dual-key JWKS overlap for signing rotations and DynamoDB Global Tables for multi-region refresh revocation state",
+      "INC-1005 violated the overlap window and suffered +95s NTP drift causing global 401s",
+      "INC-1008 hit stale regional Redis refresh replication in us-west-2 before DynamoDB Global Table migration completed"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-031",
+    "query": "How do transactional guarantees, consumer tuning, and the new SRE console work together to make Kafka DLQ replay safe?",
+    "relevant_document_ids": [
+      "INC-1002",
+      "ADR-3004",
+      "RB-2002",
+      "PRD-4002"
+    ],
+    "expected_answer_facts": [
+      "INC-1002 proved 15-minute Redis SETNX keys expire during long consumer lag and emit duplicate events",
+      "ADR-3004 introduced durable PostgreSQL processed_event_ids primary-key deduplication, transactional outbox, and CooperativeStickyAssignor",
+      "RB-2002 and PRD-4002 enforce rate-limited orders.dlq.v2 replay gated on healthy DB deduplication and lag thresholds"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-032",
+    "query": "What multi-layer defenses protect aurora-pg-prod-core and billing-engine from traffic spikes caused by cache misses or partner bursts?",
+    "relevant_document_ids": [
+      "INC-1003",
+      "INC-1006",
+      "ADR-3003",
+      "PRD-4003",
+      "PRD-4005"
+    ],
+    "expected_answer_facts": [
+      "ADR-3003 and PRD-4003 protect catalog DB replicas via jittered TTLs, singleflight coalescing, and X-Data-Freshness: stale fallback",
+      "INC-1006 and PRD-4005 enforce fail-closed per-tenant Redis token buckets and edge shedding when Resilience4j circuit breakers open"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-033",
+    "query": "Which operational gaps discovered during INC-1008 multi-region failover are directly addressed by PRD-4002 and RB-2001?",
+    "relevant_document_ids": [
+      "INC-1008",
+      "RB-2001",
+      "PRD-4002"
+    ],
+    "expected_answer_facts": [
+      "INC-1008 left HikariCP sockets connected to a demoted read-only Aurora instance after Route53 cutover",
+      "RB-2001 prescribes verifying pg_is_in_recovery() = false and rolling pods to flush stale sockets",
+      "PRD-4002 automates Aurora writer verification and coordinated HikariCP pool eviction before shifting 100% Route53 traffic"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  },
+  {
+    "query_id": "Q-034",
+    "query": "Why did ADR-3001 choose Java 21 virtual threads over Spring WebFlux, and how did INC-1004 illustrate the danger of violating its guardrails?",
+    "relevant_document_ids": [
+      "ADR-3001",
+      "INC-1004"
+    ],
+    "expected_answer_facts": [
+      "WebFlux required rewriting mature JPA/HikariCP repositories and complicated debugging, whereas virtual threads keep imperative Spring MVC code",
+      "virtual threads do not lift downstream PostgreSQL connection limits or support pooled ThreadLocal assumptions",
+      "INC-1004 violated ADR-3001 by retaining ThreadLocal<DecimalFormatCache> buffers, synchronized PDF I/O, and 1000m CPU quotas, causing OOMKilled crashes"
+    ],
+    "query_type": "cross-document",
+    "difficulty": "hard"
+  }
+]
