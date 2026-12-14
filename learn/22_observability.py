@@ -38,7 +38,10 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # 1. LANGSMITH TRACING
@@ -52,19 +55,17 @@ import os
 def configure_langsmith(project_name: str = "incident-intelligence") -> bool:
     """
     Configure LangSmith tracing.
-    Returns True if a real API key is present, False if running in dry-run mode.
+    Returns True if a real API key is present and live mode is active, False in --mock/dry-run mode.
     """
-    # These env vars activate automatic tracing for every LangChain call.
-    os.environ["LANGCHAIN_TRACING_V2"] = "true"
-    os.environ["LANGCHAIN_PROJECT"]    = project_name
-    # os.environ["LANGCHAIN_ENDPOINT"]  = "https://api.smith.langchain.com"
-
+    os.environ["LANGCHAIN_PROJECT"] = project_name
     api_key = os.environ.get("LANGCHAIN_API_KEY", "")
-    if not api_key or api_key == "replace_me":
-        # Dry-run: tracing is configured but won't upload without a real key.
-        print("  LangSmith configured (dry-run — set LANGCHAIN_API_KEY to upload traces)")
+    if is_mock_mode() or not api_key or api_key == "replace_me":
+        # Disable background upload retries cleanly when offline / dry-run.
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+        print("  LangSmith configured (dry-run — tracing upload disabled offline)")
         return False
 
+    os.environ["LANGCHAIN_TRACING_V2"] = "true"
     print(f"  LangSmith active — project: {project_name}")
     return True
 
@@ -82,7 +83,7 @@ def run_chain_with_langsmith_metadata(question: str, context: str) -> str:
     """Run a RAG chain with LangSmith trace metadata attached."""
     from langchain_core.runnables import RunnableConfig
 
-    llm = create_chat_model()
+    llm = get_chat_model()
     prompt = ChatPromptTemplate.from_messages(
         [
             ("system", "Answer based only on the context provided."),
@@ -185,7 +186,7 @@ def instrumented_rag_pipeline(
 
         # Span 2: LLM call
         context = "\n\n".join(chunks)
-        llm = create_chat_model()
+        llm = get_chat_model()
         prompt = ChatPromptTemplate.from_messages(
             [
                 ("system", "Answer concisely using only the context."),
@@ -268,7 +269,7 @@ def run_chain_with_cost_callback(question: str, context: str) -> str:
     from langchain_core.runnables import RunnableConfig
 
     cost_cb = TokenCostCallback()
-    llm = create_chat_model()
+    llm = get_chat_model()
     prompt = ChatPromptTemplate.from_messages(
         [
             ("system", "Answer concisely using only the context."),
@@ -315,7 +316,20 @@ query on customer_sessions. Outage lasted 46 minutes. Fix: rollback + index.
 QUESTION = "How was INC-1001 resolved?"
 
 if __name__ == "__main__":
-
+    print_primm_header(
+        title="22 — Observability (LangSmith, OpenTelemetry, Cost Callbacks)",
+        subgoals=[
+            "Configure LangSmith run metadata tags without changing chain logic",
+            "Nest OpenTelemetry GenAI spans around retrieval and generation stages",
+            "Track token usage & USD cost via custom LangChain callback handlers",
+        ],
+        predict_questions=[
+            "Why nest OTel spans (`rag.pipeline` -> `rag.retrieve` + `gen_ai.chat`) instead of logging flat timestamps?",
+            "When `LANGCHAIN_API_KEY` is missing, why does `configure_langsmith()` return False cleanly?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: tracing dry-run + OTel console spans]\n")
     # --- LangSmith setup ---
     print("=== 1. LangSmith Configuration ===")
     configure_langsmith("incident-intelligence-demo")

@@ -18,46 +18,28 @@ Why no base class?
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 from typing import Any
 
-from langchain_core.prompts import BasePromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.tracers.context import tracing_v2_enabled
-from langsmith import Client as LangSmithClient
 from langsmith import traceable
 
-from langchain_groq import ChatGroq
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from learn._common import get_chat_model, is_mock_mode
 
 
-# ---------------------------------------------------------------------------
-# SELF-CONTAINED LLM FACTORY
-# ---------------------------------------------------------------------------
-
-class _Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        case_sensitive=False,
-        extra="ignore",
-    )
-    groq_api_key: SecretStr = SecretStr("placeholder")
-    groq_model:   str       = "llama-3.3-70b-versatile"
-
-
-def create_chat_model() -> ChatGroq:
+def create_chat_model(mock: bool | None = None) -> Any:
     """
-    Returns a ChatGroq LLM instance loaded from .env.
-    Call once per agent module at import time and reuse the instance.
+    Returns ChatGroq when GROQ_API_KEY is configured and mock mode is off;
+    otherwise returns deterministic MockChatModel for offline runs.
     """
-    s = _Settings()
-    return ChatGroq(
-        api_key     = s.groq_api_key.get_secret_value(),
-        model       = s.groq_model,
-        temperature = 0,
-        max_retries = 2,
-    )
+    if is_mock_mode(mock):
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    return get_chat_model(mock=mock)
 
 
 # ---------------------------------------------------------------------------

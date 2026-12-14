@@ -1,4 +1,4 @@
-"""
+r"""
 Starts all five A2A agents in separate processes, then drives test queries
 through the orchestrator exactly as a real client would.
 
@@ -19,11 +19,18 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
+import os
 import sys
 import time
+from pathlib import Path
 
 import httpx
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from learn._common import is_mock_mode, print_primm_header
 from .shared import PORTS
 
 
@@ -187,7 +194,109 @@ async def resilience_demo(procs: dict) -> None:
 # Main
 # ---------------------------------------------------------------------------
 
+async def _run_inprocess_mock() -> None:
+    """Exercise all 4 A2A FastAPI AgentCards and executors in-process (zero TCP ports)."""
+    from a2a.server.agent_execution.context import RequestContext
+    from a2a.server.context import ServerCallContext
+    from a2a.server.events.event_queue import EventQueue
+    from a2a.types import Role, SendMessageRequest, TaskState
+
+    from .agent_factory import build_a2a_app
+    from .orchestrator import _extra_skills
+    from .remediation_agent import CARD as REMED_CARD, RemediationExecutor
+    from .rootcause_agent import CARD as RC_CARD, RootCauseExecutor
+    from .runbook_agent import CARD as RB_CARD, RunbookExecutor
+    from .triage_agent import CARD as TRIAGE_CARD, TriageExecutor, _text_message
+
+    agents = {
+        "triage": (TRIAGE_CARD, TriageExecutor(mock=True)),
+        "root_cause": (RC_CARD, RootCauseExecutor(mock=True)),
+        "remediation": (REMED_CARD, RemediationExecutor(mock=True)),
+        "runbook": (RB_CARD, RunbookExecutor()),
+    }
+
+    print("  Discovering AgentCards in-process via ASGITransport...")
+    discovered_skills: dict[str, str] = {}
+    for name, (card, executor) in agents.items():
+        app = build_a2a_app(card, executor)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://inprocess"
+        ) as client:
+            r = await client.get("/.well-known/agent-card.json")
+            assert r.status_code == 200, f"AgentCard discovery failed for {name}"
+            data = r.json()
+            skills = [s["id"] for s in data.get("skills", [])]
+            for sid in skills:
+                discovered_skills[sid] = name
+            print(f"    {name:<12} -> 200 OK skills={skills}")
+
+    assert set(discovered_skills) == {"triage", "root_cause", "remediation", "runbook"}
+
+    async def invoke_executor(skill_key: str, query_text: str) -> str:
+        from a2a.server.events.in_memory_queue_manager import EventQueueLegacy
+
+        _, executor = agents[skill_key]
+        queue = EventQueueLegacy()
+        ctx = RequestContext(
+            call_context=ServerCallContext(),
+            request=SendMessageRequest(message=_text_message(query_text, role=Role.ROLE_USER)),
+        )
+        await executor.execute(ctx, queue)
+        final_text = ""
+        while not queue.queue.empty():
+            ev = await queue.dequeue_event()
+            status = getattr(ev, "status", None)
+            if status and status.state == TaskState.TASK_STATE_COMPLETED and status.message:
+                for part in status.message.parts:
+                    if part.HasField("text"):
+                        final_text += part.text
+        return final_text
+
+    # Populate orchestrator routing table temporarily so _extra_skills reflects discovered skills
+    from . import orchestrator as orch_mod
+    orch_mod._SKILL_TO_URL.update(discovered_skills)
+
+    for description, query in QUERIES:
+        print(f"\n{'='*65}")
+        print(f"  {description}")
+        print(f"  Q: {query[:70]}")
+        print(f"{'='*65}")
+        triage_label = (await invoke_executor("triage", query)).strip()
+        extras = _extra_skills(triage_label, query)
+        calls = [triage_label] + extras
+        outputs = await asyncio.gather(*(invoke_executor(s, query) for s in calls))
+        print(f"  triage   : {triage_label}")
+        for skill, out in zip(calls, outputs):
+            safe = out.encode("ascii", "replace").decode("ascii")
+            print(f"  [{skill}] : {safe[:160]}")
+        assert outputs[0], f"Expected non-empty response for {description}"
+
+
 def main() -> None:
+    mock = is_mock_mode("--mock" in sys.argv)
+    if mock:
+        os.environ["LEARN_MOCK"] = "1"
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+    print_primm_header(
+        "A2A Protocol Multi-Agent Discovery & Orchestration",
+        subgoals=[
+            "Publish AgentCard -> Discover Skills via /.well-known/agent-card.json",
+            "Submit RequestContext -> Stream SUBMITTED/WORKING/COMPLETED Events",
+            "Fan Out Parallel A2A Calls -> Degrade Gracefully on Agent Failure",
+        ],
+        predict_questions=[
+            "Why does an A2A orchestrator discover capabilities via AgentCard instead of importing specialist modules?",
+            "Why must each A2A AgentExecutor enqueue TASK_STATE_SUBMITTED before TaskStatusUpdateEvent?",
+        ],
+    )
+
+    if mock:
+        print("  [mode] MOCK (in-process A2A AgentCard + EventQueue execution)\n")
+        asyncio.run(_run_inprocess_mock())
+        print("\n[DONE] In-process A2A mock demo completed.")
+        return
+
     print("=" * 65)
     print("  REAL A2A MULTI-AGENT SYSTEM")
     print("  5 processes, 5 ports, A2A protocol (AgentCard + SendMessage)")

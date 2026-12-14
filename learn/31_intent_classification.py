@@ -1,67 +1,22 @@
 """
-CONCEPT: Intent Classification with Jev Model
-=============================================
-This tutorial demonstrates how to classify user queries into intent categories
-to route them to appropriate retrieval methods in a hybrid RAG system.
-
-Why Intent Classification?
-==========================
-- Natural language queries → Vector search (semantic similarity)
-- Structured queries → Knowledge graph traversal (explicit relationships)
-- Hybrid queries → Both methods combined
-- General queries → General RAG or knowledge base
+CONCEPT: Intent Classification & Hybrid Query Routing
+===================================================
+Companion conceptual notes: learn/31_intent_classification_README.md
 
 Run: uv run python learn/31_intent_classification.py
-Requires: TYPESAFE_API_KEY in .env (for Jev model classification)
 """
 
 from incident_intelligence.intent.classifier import IntentClassifier, default_classifier
 from incident_intelligence.intent.router import IntentRouter, default_router
 from incident_intelligence.intent.types import QueryIntent
 
+try:
+    from learn._common import print_primm_header
+except ModuleNotFoundError:
+    from _common import print_primm_header
 
-# ============================================================================
-# PART 1: QUERY INTENT CATEGORIES
-# ============================================================================
 
-QUERY_INTENTS = """
-Query Intent Categories:
--------------------------
-
-1. NATURAL LANGUAGE
-   - Exploratory, open-ended questions
-   - "What caused the customer API latency spike?"
-   - "How do I diagnose HikariCP issues?"
-   - "Show me recent incidents"
-   - → Route to: Vector search (semantic similarity)
-
-2. STRUCTURED
-   - Explicit entity references (INC-xxx, ADR-xxx, RB-xxx, PRD-xxx)
-   - Component names (HikariCP, PostgreSQL, Redis, Kafka)
-   - Service names (customer-api, order-processor)
-   - "Find incidents caused by HikariCP"
-   - "What runbooks cover PostgreSQL?"
-   - "Show me incidents affecting customer-api"
-   - → Route to: Knowledge graph traversal (explicit relationships)
-
-3. HYBRID
-   - Mix of natural language and structured entities
-   - "Find incidents similar to INC-1001 that affected billing-engine"
-   - "Show me runbooks for components that caused INC-1001"
-   - → Route to: Hybrid (vector + KG)
-
-4. GENERAL
-   - General knowledge questions
-   - "What is a connection pool?"
-   - "How does Redis work?"
-   - → Route to: General RAG or knowledge base
-
-5. ROUTING
-   - Questions about the routing system itself
-   - "How does intent classification work?"
-   - "What retrieval method should I use?"
-   - → Route to: Documentation or routing explanation
-"""
+# Intent category table moved to learn/31_intent_classification_README.md
 
 
 # ============================================================================
@@ -208,162 +163,11 @@ def demo_rerouting_analysis():
 # ============================================================================
 
 def demo_configuration():
-    """Demonstrate classifier configuration."""
-    
-    print("\n" + "=" * 70)
-    print("CLASSIFIER CONFIGURATION")
-    print("=" * 70)
-    print()
-    
-    # Default classifier uses Jev model if available
-    print("Default classifier configuration:")
-    print("  Jev model: jev/classifier-medium")
-    print("  Temperature: 0.0 (deterministic)")
-    print("  Max retries: 2")
-    print("  Fallback chain: enabled")
-    print()
-    
-    # Custom configuration
-    print("Custom configuration example:")
-    print("""
-    from incident_intelligence.intent.classifier import IntentClassifier
-    
-    custom_classifier = IntentClassifier(config={
-        "jev_model": "jev/classifier-small",  # Faster, cheaper
-        "temperature": 0.1,
-        "max_retries": 3,
-        "fallback_chain": True,
-    })
-    
-    # Use custom classifier
-    intent, metadata = custom_classifier.classify("Find incidents caused by HikariCP")
-    """)
-    print()
-
-
-# ============================================================================
-# PART 5: INTEGRATION WITH HYBRID RAG
-# ============================================================================
-
-INTEGRATION_EXAMPLE = """
-# Integration example with hybrid RAG
-
-from incident_intelligence.intent.router import default_router
-from incident_intelligence.retrieval.vector_search import vector_search
-from incident_intelligence.retrieval.kg_traversal import kg_traversal
-
-def hybrid_rag_query(query: str):
-    \"\"\"Execute a hybrid RAG query with intent-based routing.\"\"\"
-    
-    # Step 1: Classify and route
-    routing = default_router.route(query)
-    
-    # Step 2: Execute appropriate retrieval
-    if routing.retrieval_method == "vector_search":
-        results = vector_search(query, top_k=5)
-        
-    elif routing.retrieval_method == "kg_traversal":
-        results = kg_traversal(query, entities=routing.entities, top_k=5)
-        
-    elif routing.retrieval_method == "hybrid":
-        # Run both methods in parallel
-        vector_results = vector_search(query, top_k=3)
-        kg_results = kg_traversal(query, entities=routing.entities, top_k=3)
-        
-        # Combine and deduplicate
-        results = combine_results(vector_results, kg_results)
-    
-    # Step 3: Generate answer
-    answer = generate_answer(query, results)
-    
-    return {
-        "query": query,
-        "retrieval_method": routing.retrieval_method,
-        "intent": routing.intent,
-        "confidence": routing.confidence,
-        "results": results,
-        "answer": answer,
-    }
-"""
-
-
-def demo_integration():
-    """Show integration example with hybrid RAG."""
-    
-    print("\n" + "=" * 70)
-    print("INTEGRATION WITH HYBRID RAG")
-    print("=" * 70)
-    print()
-    print(INTEGRATION_EXAMPLE)
-    print()
-
-
-# ============================================================================
-# PART 6: PERFORMANCE CONSIDERATIONS
-# ============================================================================
-
-PERFORMANCE_CONSIDERATIONS = """
-Performance Considerations:
----------------------------
-
-1. CACHE RESULTS
-   - Intent classification is deterministic per query
-   - Cache results to avoid redundant API calls
-   - Use Redis or in-memory cache with query as key
-
-2. BATCH CLASSIFICATION
-   - Classify multiple queries in parallel
-   - Reduce total latency for query batches
-
-3. FALLBACK CHAIN
-   - Try fast rule-based first (zero cost)
-   - Only call Jev model if rule-based is uncertain
-   - Fallback to heuristics if all else fails
-
-4. CONFIDENCE THRESHOLDS
-   - Low confidence (< 0.7) -> route conservatively
-   - Default to vector_search for safety
-   - Log uncertain classifications for review
-
-5. METRICS TO TRACK
-   - Classification latency (p50, p95, p99)
-   - Intent distribution (how many of each type?)
-   - Confidence score distribution
-   - API error rate for Jev model
-
-
-Example implementation:
------------------------
-
-from functools import lru_cache
-from incident_intelligence.intent.router import default_router
-
-@lru_cache(maxsize=1000)
-def cached_route(query: str):
-    \"\"\"Cached routing to avoid redundant API calls.\"\"\"
-    return default_router.route(query)
-
-def route_query(query: str):
-    \"\"\"Route query with caching.\"\"\"
-    result = cached_route(query)
-    
-    # Log uncertain classifications
-    if result.confidence < 0.7:
-        log_ambiguous_query(query, result)
-    
-    return result
-"""
-
-
-def demo_performance():
-    """Show performance optimization strategies."""
-    
-    print("\n" + "=" * 70)
-    print("PERFORMANCE OPTIMIZATION")
-    print("=" * 70)
-    print()
-    print(PERFORMANCE_CONSIDERATIONS)
-    print()
+    """Demonstrate custom classifier instantiation."""
+    custom = IntentClassifier(config={"temperature": 0.0, "fallback_chain": True})
+    intent, meta = custom.classify("Find incidents caused by HikariCP")
+    print(f"Custom classifier -> intent={intent}, entities={meta.get('entities', [])}")
+    print("See learn/31_intent_classification_README.md for integration & caching patterns.")
 
 
 # ============================================================================
@@ -389,17 +193,22 @@ def demo_testing():
     print()
     
     print("Test cases:")
+    failures = []
     for query, expected, threshold in TEST_CASES:
         result = default_router.route(query)
         
-        status = "PASS" if result.intent == expected else "FAIL"
-        passed = result.confidence >= threshold
+        ok = (result.intent == expected) and (result.confidence >= threshold)
+        status = "PASS" if ok else "FAIL"
+        if not ok:
+            failures.append((query, expected, result.intent, result.confidence))
         
         print(f"{status} Query: '{query}'")
         print(f"   Expected: {expected}, Got: {result.intent}")
         print(f"   Confidence: {result.confidence:.2f} (threshold: {threshold})")
         print(f"   Method: {result.retrieval_method}")
         print()
+
+    assert not failures, f"Intent test failures: {failures}"
     
     print("Recommended test coverage:")
     print("  - Each intent category (4+ test cases)")
@@ -465,23 +274,25 @@ INTENT CLASSIFICATION enables intelligent query routing in hybrid RAG systems:
 
 def main():
     """Run all demonstrations."""
-    
-    print("\n" + "=" * 70)
-    print("INTENT CLASSIFICATION WITH JEV MODEL")
-    print("=" * 70)
-    print()
-    print("This tutorial demonstrates intent classification for hybrid RAG systems.")
-    print("It uses Jev model for accurate classification with rule-based fallback.\n")
+    print_primm_header(
+        title="31 — Intent Classification & Hybrid Query Routing",
+        subgoals=[
+            "Extract entities (INC-xxx, ADR-xxx, services) & match rule patterns",
+            "Classify intent (structured, natural_language, hybrid, general)",
+            "Map intent + confidence to kg_traversal, vector_search, or hybrid route",
+        ],
+        predict_questions=[
+            "Why must 'What is a connection pool?' route to 'general' even if no ID is present?",
+            "Why does adding both an entity ID ('INC-1001') and a natural-language relation trigger 'hybrid'?",
+        ],
+    )
     
     demo_rule_based_classification()
     demo_full_classification()
     demo_routing()
     demo_rerouting_analysis()
     demo_configuration()
-    demo_integration()
-    demo_performance()
     demo_testing()
-    demo_summary()
 
 
 if __name__ == "__main__":

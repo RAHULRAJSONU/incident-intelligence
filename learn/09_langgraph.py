@@ -23,7 +23,10 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # KNOWLEDGE BASE (in-memory)
@@ -63,7 +66,7 @@ class RagState(TypedDict):
 # NODES
 # ---------------------------------------------------------------------------
 
-llm = create_chat_model()
+llm = get_chat_model()
 
 
 def retrieve_node(state: RagState) -> RagState:
@@ -184,6 +187,20 @@ def build_rag_graph():
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="09 — LangGraph Self-Corrective RAG Graph",
+        subgoals=[
+            "Retrieve candidate documents into shared RagState",
+            "Grade each chunk for relevance and filter irrelevant docs",
+            "Conditionally loop back to retrieve (up to 2 attempts) before generation",
+        ],
+        predict_questions=[
+            "What prevents an infinite loop if keyword_search returns 0 relevant docs repeatedly?",
+            "Why does RagState track both retrieved_docs and graded_docs separately?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: using MockChatModel for grading & generation]\n")
     rag_agent = build_rag_graph()
 
     questions = [

@@ -18,13 +18,48 @@ from __future__ import annotations
 import json
 from typing import Any
 
-# fastmcp must be installed: uv add fastmcp
+try:
+    from learn._common import is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, print_primm_header
+
+# fastmcp can be installed with: uv sync --extra learn
 try:
     from fastmcp import FastMCP
+    _HAS_FASTMCP = True
 except ImportError:
-    raise ImportError(
-        "fastmcp is not installed. Run: uv add fastmcp"
-    )
+    _HAS_FASTMCP = False
+
+    class FastMCP:  # type: ignore[no-redef]
+        """Lightweight offline stand-in so MCP tools/resources/prompts can be tested without fastmcp."""
+
+        def __init__(self, name: str, instructions: str = "") -> None:
+            self.name = name
+            self.instructions = instructions
+            self.tools: dict[str, Any] = {}
+            self.resources: dict[str, Any] = {}
+            self.prompts: dict[str, Any] = {}
+
+        def tool(self):
+            def _dec(fn):
+                self.tools[fn.__name__] = fn
+                return fn
+            return _dec
+
+        def resource(self, uri: str):
+            def _dec(fn):
+                self.resources[uri] = fn
+                return fn
+            return _dec
+
+        def prompt(self):
+            def _dec(fn):
+                self.prompts[fn.__name__] = fn
+                return fn
+            return _dec
+
+        def run(self, transport: str = "stdio", **kwargs: Any) -> None:
+            print(f"[Offline MockFastMCP '{self.name}'] Registered {len(self.tools)} tools, {len(self.resources)} resources.")
 
 from pydantic import BaseModel, Field
 
@@ -182,7 +217,26 @@ Please provide:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # Runs an SSE transport MCP server on http://localhost:8000
-    # Connect Claude Desktop or Cursor to this URL as an MCP server.
-    mcp.run(transport="stdio")
-    # For HTTP: mcp.run(transport="sse", host="0.0.0.0", port=8000)
+    print_primm_header(
+        title="11 — MCP Server with FastMCP",
+        subgoals=[
+            "Define typed @mcp.tool() actions with Pydantic return schemas",
+            "Expose read-only @mcp.resource() URIs and @mcp.prompt() templates",
+            "Exercise tool/resource/prompt handlers cleanly in --mock self-test mode",
+        ],
+        predict_questions=[
+            "When should a capability be an @mcp.resource vs an @mcp.tool?",
+            "Why does get_incident raise ValueError on unknown IDs instead of returning None?",
+        ],
+    )
+    if is_mock_mode() or not _HAS_FASTMCP:
+        print("[Offline --mock mode: verifying MCP tools, resources & prompts directly]")
+        hits = search_incidents("hikaricp")
+        print("  search_incidents('hikaricp') ->", [h.incident_id for h in hits])
+        detail = get_incident("INC-1001")
+        print("  get_incident('INC-1001') ->", detail.severity, detail.service)
+        print("  severity_distribution() ->", severity_distribution())
+        print("  resource incidents://INC-1001 ->", len(get_incident_resource("INC-1001")), "chars")
+        print("  prompt snippet ->", incident_analysis_prompt("INC-1001").splitlines()[0])
+    else:
+        mcp.run(transport="stdio")

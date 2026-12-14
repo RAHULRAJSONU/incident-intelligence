@@ -2,15 +2,20 @@
 CONCEPT: Prompt Engineering
 ===========================
 Demonstrates five prompt engineering techniques on the incident intelligence
-domain. Run with: uv run python learn/02_prompts.py
+domain. Run with:
+  uv run python learn/02_prompts.py
+  uv run python learn/02_prompts.py --mock   # offline deterministic mode
 
-Requires: GROQ_API_KEY in .env
+Requires: GROQ_API_KEY in .env (unless --mock is used)
 """
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, FewShotChatMessagePromptTemplate
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, print_primm_header
 
 # ---------------------------------------------------------------------------
 # 1. SYSTEM PROMPT — role + constraints + output format
@@ -117,7 +122,7 @@ Resolution: rollback to v4.18.1, added composite index, decoupled readiness prob
 
 def demo_basic() -> None:
     """Technique 1: basic system + user message."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=f"Context:\n{SAMPLE_CONTEXT}\n\nWhat was the root cause of INC-1001?"),
@@ -130,7 +135,7 @@ def demo_basic() -> None:
 
 def demo_rag_prompt() -> None:
     """Technique 2: RAG prompt template with few-shot examples."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     chain = RAG_PROMPT | llm
     response = chain.invoke(
         {
@@ -145,7 +150,7 @@ def demo_rag_prompt() -> None:
 
 def demo_negative_constraint() -> None:
     """Technique 3: negative constraint — ask something NOT in context."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     chain = STRICT_PROMPT | llm
     response = chain.invoke(
         {
@@ -159,6 +164,18 @@ def demo_negative_constraint() -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        "02 — Prompt Engineering (PRIMM)",
+        subgoals=[
+            "Define role + rules (System Prompt)",
+            "Shape output format via Few-Shot examples",
+            "Enforce abstention on missing context (Negative Constraint)",
+        ],
+        predict_questions=[
+            "What happens when demo_negative_constraint() asks about INC-1002 using INC-1001 context?",
+            "Why does STRICT_PROMPT append an exact fallback string instead of only saying 'be accurate'?",
+        ],
+    )
     demo_basic()
     demo_rag_prompt()
     demo_negative_constraint()

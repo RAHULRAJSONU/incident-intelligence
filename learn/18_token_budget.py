@@ -21,6 +21,11 @@ from dataclasses import dataclass, field
 
 import tiktoken
 
+try:
+    from learn._common import is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, litellm_completion, print_primm_header
+
 # ---------------------------------------------------------------------------
 # 1. TOKEN COUNTING — always measure before you send
 # ---------------------------------------------------------------------------
@@ -183,11 +188,16 @@ def trim_history(
 # In LiteLLM:    litellm.completion(..., max_tokens=512)
 
 def demo_token_budget_in_litellm() -> None:
-    """Live demo: call Groq, capture usage, record against budget."""
-    import litellm
-    from incident_intelligence.config import get_settings
+    """Demo: call LLM (or --mock), capture usage, record against budget."""
+    model_name = "groq/llama-3.3-70b"
+    api_key = None
+    if not is_mock_mode():
+        from incident_intelligence.config import get_settings
 
-    settings = get_settings()
+        settings = get_settings()
+        model_name = f"groq/{settings.groq_model}"
+        api_key = settings.groq_api_key.get_secret_value()
+
     budget = TokenBudget(
         max_prompt_tokens=5_000,
         max_completion_tokens=1_000,
@@ -204,10 +214,10 @@ def demo_token_budget_in_litellm() -> None:
     estimated_prompt_tokens = count_message_tokens(messages)
     print(f"Estimated prompt tokens (pre-flight): {estimated_prompt_tokens}")
 
-    response = litellm.completion(
-        model=f"groq/{settings.groq_model}",
+    response = litellm_completion(
+        model=model_name,
         messages=messages,
-        api_key=settings.groq_api_key.get_secret_value(),
+        api_key=api_key,
         max_tokens=100,   # hard cap on completion length
     )
 
@@ -226,6 +236,18 @@ def demo_token_budget_in_litellm() -> None:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="18 — Token Budget & History Trimming",
+        subgoals=[
+            "Estimate prompt tokens pre-flight before hitting the API",
+            "Enforce TokenBudget ceilings and calculate USD cost from usage",
+            "Trim oldest messages first while keeping recent context inside budget",
+        ],
+        predict_questions=[
+            "Why does trim_history subtract both system_tokens and answer_tokens first?",
+            "Why does count_message_tokens add 4 tokens per message overhead?",
+        ],
+    )
     # --- Token counting ---
     print("=== Token Counting ===")
     texts = [
@@ -273,10 +295,11 @@ if __name__ == "__main__":
         {"role": "user",      "content": "What caused INC-1001?"},
     ]
     before = count_message_tokens(long_history)
-    trimmed = trim_history(long_history, max_tokens=200)
+    trimmed = trim_history(long_history, max_tokens=200, system_tokens=50, answer_tokens=50)
     after = count_message_tokens(trimmed)
     print(f"  Before trim: {before} tokens, {len(long_history)} messages")
     print(f"  After  trim: {after} tokens, {len(trimmed)} messages kept")
+    assert 0 < len(trimmed) < len(long_history), "History trimming should keep recent subset"
 
     # --- Live API call (needs GROQ key) ---
     print("\n=== Live API Call with Budget Tracking ===")

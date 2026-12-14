@@ -59,14 +59,14 @@ The `learn/` folder contains **29+ Python files** covering all aspects of AI age
 1. Read **[05_PRODUCTION_PATTERNS.md](05_PRODUCTION_PATTERNS.md)** for production patterns
 2. Review **[04_MEMORY_SYSTEMS.md](04_MEMORY_SYSTEMS.md)** for memory architecture
 3. Study **[02_AGENT_ARCHITECTURES.md](02_AGENT_ARCHITECTURES.md)** for multi-agent systems
-4. Run `python learn/28_production_agents.py` to see production patterns in action
+4. Run `uv run python -m learn.production_agents.03_production_server --mock` to see production patterns in action
 
 ### If You Want to Build Incident Intelligence
 
 1. Read **[06_INTEGRATION.md](06_INTEGRATION.md)** for integration guide
 2. Study `a2a_agents/` or `distributed_agents/` for multi-agent system
 3. Add intent classification from `31_intent_classification.py`
-4. Add production patterns from `28_production_agents.py`
+4. Add production patterns from `learn/production_agents/`
 
 ---
 
@@ -171,7 +171,7 @@ All architecture diagrams use **Mermaid** format. See **[ARCHITECTURE_DIAGRAMS.m
 
 ### Week 3: Production Patterns
 - [ ] Read [05_PRODUCTION_PATTERNS.md](05_PRODUCTION_PATTERNS.md)
-- [ ] Run `python learn/28_production_agents.py`
+- [ ] Run `uv run python -m learn.production_agents.03_production_server --mock`
 - [ ] Set up LangSmith tracing
 - [ ] Add token budget enforcement
 
@@ -210,7 +210,7 @@ All architecture diagrams use **Mermaid** format. See **[ARCHITECTURE_DIAGRAMS.m
 
 1. **Build a mini-project**: Start with `a2a_agents/` or `distributed_agents/`
 2. **Add intent classification**: Use `31_intent_classification.py`
-3. **Add production patterns**: Use `28_production_agents.py`
+3. **Add production patterns**: Use `learn/production_agents/`
 4. **Add observability**: Set up LangSmith tracing
 5. **Deploy to production**: Use LiteLLM proxy for cost control
 

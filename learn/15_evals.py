@@ -23,7 +23,10 @@ from dataclasses import dataclass, field
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # EVAL DATASET — (question, ground_truth_answer, retrieved_contexts)
@@ -231,6 +234,20 @@ def print_report(results: list[EvalResult]) -> None:
 
 
 if __name__ == "__main__":
-    llm = create_chat_model()
+    print_primm_header(
+        title="15 — RAG Quality Evals (Faithfulness, Relevance, Precision)",
+        subgoals=[
+            "Generate grounded answers per EvalSample",
+            "Score Faithfulness, Answer Relevance, and Context Precision via JSON judge",
+            "Flag low-precision samples caused by off-topic retrieval",
+        ],
+        predict_questions=[
+            "Why should sample 3 ('capital of France') trigger a low Context Precision alert?",
+            "Why can an answer be Faithful yet have low Answer Relevance?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic judge scores]\n")
+    llm = get_chat_model()
     results = [evaluate_sample(llm, sample) for sample in EVAL_DATASET]
     print_report(results)

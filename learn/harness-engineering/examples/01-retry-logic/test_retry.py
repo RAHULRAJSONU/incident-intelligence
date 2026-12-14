@@ -6,6 +6,7 @@ Run with: python -m pytest test_retry.py -v
 
 import pytest
 import time
+from unittest.mock import patch
 from retry_policy import retry, RetryError, calculate_delay, MockAPIClient
 
 
@@ -135,19 +136,21 @@ class TestMockAPIClient:
     """Tests for the mock API client."""
     
     def test_client_with_high_success_rate(self):
-        """Verify client succeeds with high success rate."""
+        """Verify client succeeds deterministically when RNG exceeds failure_rate."""
         client = MockAPIClient(failure_rate=0.1)
-        result = client.call_api("/test")
+        with patch("retry_policy.random.random", return_value=0.5), patch("retry_policy.time.sleep"):
+            result = client.call_api("/test")
         
         assert result["success"] is True
         assert result["endpoint"] == "/test"
     
     def test_client_with_low_success_rate(self):
-        """Verify client fails with low success rate."""
+        """Verify client raises RetryError when every attempt fails."""
         client = MockAPIClient(failure_rate=0.9)
         
-        with pytest.raises(RetryError):
-            client.call_api("/test")
+        with patch("retry_policy.random.random", return_value=0.1), patch("retry_policy.time.sleep"):
+            with pytest.raises(RetryError):
+                client.call_api("/test")
 
 
 if __name__ == "__main__":

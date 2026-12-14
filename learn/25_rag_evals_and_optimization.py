@@ -48,7 +48,10 @@ import tiktoken
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, litellm_completion, print_primm_header
 
 # ---------------------------------------------------------------------------
 # SHARED ENCODER (for cost/token counting)
@@ -168,7 +171,7 @@ _llm = None   # lazy init
 def _get_llm():
     global _llm
     if _llm is None:
-        _llm = create_chat_model()
+        _llm = get_chat_model()
     return _llm
 
 
@@ -437,18 +440,24 @@ def structured_generate(question: str, chunks: list[tuple[str, str]]) -> dict:
 # Reduces hallucination on factual questions by filtering outliers.
 def self_consistent_answer(question: str, context: str, n: int = 3) -> str:
     """Generate n answers, return the most common one (majority vote)."""
-    from incident_intelligence.config import get_settings
-    import litellm
-    settings = get_settings()
+    if is_mock_mode():
+        model_name = "groq/llama-3.3-70b-versatile"
+        api_key = "mock-key"
+    else:
+        from incident_intelligence.config import get_settings
+
+        settings = get_settings()
+        model_name = f"groq/{settings.groq_model}"
+        api_key = settings.groq_api_key.get_secret_value()
     answers = []
     for temp in [0.0, 0.3, 0.6]:
-        r = litellm.completion(
-            model=f"groq/{settings.groq_model}",
+        r = litellm_completion(
+            model=model_name,
             messages=[
                 {"role": "system", "content": "Answer in one sentence using ONLY the context."},
                 {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
             ],
-            api_key=settings.groq_api_key.get_secret_value(),
+            api_key=api_key,
             max_tokens=80,
             temperature=temp,
         )
@@ -539,6 +548,20 @@ def print_report(results: list[SampleResult]) -> None:
 # MAIN
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
+    print_primm_header(
+        title="25 — RAG Evals & Systematic Optimization Techniques",
+        subgoals=[
+            "Measure deterministic retrieval metrics (Precision, Recall, MRR) separately from generation metrics",
+            "Compare baseline retrieval against HyDE, Query Rewriting, Parent-Child, and Re-Ranking",
+            "Map each failing metric cleanly to its targeted remediation",
+        ],
+        predict_questions=[
+            "If Context Recall is high (0.9) but MRR is low (0.3), which stage failed — retrieval or ranking?",
+            "Why does Parent-Child chunking embed small chunks yet pass parent docs to generation?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic golden evals + 6 optimization demos]\n")
 
     # --- BASELINE evaluation ---
     print("Running baseline eval (naive top-3 retrieval)...")

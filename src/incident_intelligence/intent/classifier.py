@@ -55,7 +55,7 @@ class IntentClassifier:
                 re.IGNORECASE
             ),
             "incidents_similar_to": re.compile(
-                r"(find\s+)?incidents\s+(similar|like)\s+(INC-\d+)",
+                r"(find\s+)?incidents\s+(?:similar(?:\s+to)?|like)\s+(INC-\d+)",
                 re.IGNORECASE
             ),
             "caused_by_and_violates": re.compile(
@@ -160,9 +160,28 @@ class IntentClassifier:
                 }
             )
         
+        # General non-incident knowledge queries (no incident/service/component terms)
+        incident_terms = (
+            "incident", "outage", "latency", "spike", "error", "failure",
+            "postmortem", "runbook", "sev-", "root cause", "pool",
+        )
+        # Check general knowledge only when not asking about an incident/service/component
+        if not (has_entities or has_components or has_services) and not any(
+            t in query_lower for t in ("incident", "outage", "latency", "spike", "postmortem", "runbook", "sev-", "root cause")
+        ):
+            if any(ind in query_lower for ind in ("what is ", "who is ", "how does ", "explain ", "what are ")):
+                return (
+                    "general",
+                    {
+                        "confidence": 0.9,
+                        "entities": [],
+                        "reasoning": "General knowledge question not specific to incidents",
+                    },
+                )
+
         # Natural language detection
         nl_patterns = [
-            r"what\s+(is|are|was|were)\s+.*\?",
+            r"what\s+(?:caused|happened|is|are|was|were)\b",
             r"how\s+.*\?",
             r"why\s+.*\?",
             r"tell\s+me\s+about",
@@ -281,20 +300,20 @@ Respond with exactly one word: structured, natural_language, or hybrid."""
         - reasoning: str
         """
         # Rule-based classification
-        rule_intent, rule_meta = self._classify_with_rules(query) or ("natural_language", {})
+        rule_match = self._classify_with_rules(query)
+        rule_intent, rule_meta = rule_match if rule_match else ("", {})
         
         # Jev classification (if available)
-        jev_intent, jev_meta = self._classify_with_jev(query) or ("natural_language", {})
+        jev_match = self._classify_with_jev(query)
+        jev_intent, jev_meta = jev_match if jev_match else ("", {})
         
         # Fallback
         fallback_intent, fallback_meta = self._classify_with_fallback(query)
         
-        # Combine results with weighted confidence
-        # Rule-based is most reliable for clear patterns
-        # Jev model is reliable when available
-        # Fallback is least reliable
-        
-        if rule_intent != "natural_language" and rule_meta.get("confidence", 0) >= 0.85:
+        # Combine results with weighted confidence:
+        # Rule-based matches (structured=0.95, natural_language=0.85, hybrid=0.75)
+        # take precedence unless absent, then Jev model, then fallback.
+        if rule_match:
             return {
                 "intent": rule_intent,
                 "confidence": rule_meta.get("confidence", 0.9),
@@ -304,7 +323,7 @@ Respond with exactly one word: structured, natural_language, or hybrid."""
                 "method": "rules",
             }
         
-        if jev_intent and jev_meta.get("confidence", 0) >= 0.8:
+        if jev_match and jev_meta.get("confidence", 0) >= 0.8:
             return {
                 "intent": jev_intent,
                 "confidence": jev_meta.get("confidence", 0.9),

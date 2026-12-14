@@ -17,9 +17,14 @@ Run: uv run python learn/ontology/03_hybrid_rag_with_ontology.py
 """
 
 import re
+import sys
+from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from learn._common import print_primm_header
 
 
 # ============================================================================
@@ -607,4 +612,16 @@ def demo_hybrid_rag():
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="Ontology 03 — Hybrid RAG (Vector + Knowledge Graph Routing)",
+        subgoals=[
+            "Detect query intent (natural_language vs structured vs hybrid)",
+            "Route structured queries to KG traversal and semantic queries to vector search",
+            "Fuse results cleanly with domain query expansion",
+        ],
+        predict_questions=[
+            "Which query routes strictly to KG traversal vs hybrid vector+KG?",
+            "How does ontology query expansion boost recall for synonyms like 'connection pool'?",
+        ],
+    )
     demo_hybrid_rag()

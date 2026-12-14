@@ -12,9 +12,13 @@ PHASE 4: Use knowledge graph for query routing and answer synthesis
 Run: uv run python learn/ontology/02_build_knowledge_graph.py
 """
 
+import sys
 import json
 from pathlib import Path
 from typing import TypedDict, List, Dict, Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from learn._common import print_primm_header
 
 
 # ============================================================================
@@ -263,7 +267,7 @@ import re
 def build_knowledge_graph_from_dataset(data_dir: Path = None) -> KnowledgeGraph:
     """Build a knowledge graph from the incident intelligence dataset."""
     if data_dir is None:
-        data_dir = Path(__file__).parent.parent / "src" / "incident_intelligence" / "data" / "raw"
+        data_dir = Path(__file__).resolve().parents[2] / "src" / "incident_intelligence" / "data" / "raw"
     
     documents_path = data_dir / "documents.json"
     
@@ -489,4 +493,16 @@ def build_sample_knowledge_graph() -> KnowledgeGraph:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="Ontology 02 — Building a Knowledge Graph from Incident Docs",
+        subgoals=[
+            "Extract typed entities (Incident, Runbook, ADR, Service, Component)",
+            "Infer directed predicates (causedBy, affects, mitigatedBy, governs)",
+            "Traverse triples in O(edges) for structured & multi-hop lookup",
+        ],
+        predict_questions=[
+            "Why does find_root_cause_chain need 2-hop traversal instead of string similarity?",
+            "How many documents/triples are extracted from src/incident_intelligence/data/raw/?",
+        ],
+    )
     demo_knowledge_graph()

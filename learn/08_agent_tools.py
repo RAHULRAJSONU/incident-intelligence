@@ -23,7 +23,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # IN-MEMORY INCIDENT KNOWLEDGE BASE (no DB required for this demo)
@@ -124,7 +127,7 @@ class AgentState(TypedDict):
 
 
 def build_agent():
-    llm = create_chat_model()
+    llm = get_chat_model()
     # Include a system message that names available tools explicitly —
     # prevents Qwen from hallucinating tool names.
     tool_names = ", ".join(t.name for t in TOOLS)
@@ -137,13 +140,17 @@ def build_agent():
     def call_model(state: AgentState) -> AgentState:
         """Agent node: LLM decides whether to call a tool or give a final answer."""
         from langchain_core.messages import SystemMessage as _Sys, ToolMessage as _TM
-        import groq as _groq
+        try:
+            import groq as _groq
+            bad_req_err = _groq.BadRequestError
+        except ImportError:
+            bad_req_err = RuntimeError
         messages = state["messages"]
         if not any(isinstance(m, _Sys) for m in messages):
             messages = [_Sys(content=system_msg)] + list(messages)
         try:
             response = llm_with_tools.invoke(messages)
-        except _groq.BadRequestError as exc:
+        except bad_req_err as exc:
             # Qwen sometimes hallucinates a tool name the API rejects at the HTTP level.
             # Inject a correction message so the agent can try again.
             error_text = str(exc)
@@ -227,6 +234,20 @@ def run_query(agent, question: str) -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="08 — ReACT Agent & Tool Calling",
+        subgoals=[
+            "Expose domain helpers as schemas with @tool + docstrings",
+            "Bind tools to the chat model and guard against hallucinated tool names",
+            "Loop agent -> ToolNode -> agent until no tool_calls remain",
+        ],
+        predict_questions=[
+            "Which node inspects AIMessage.tool_calls to stop the loop vs invoke tools?",
+            "In query 4 (Redis + Jira), why can multiple tool calls run before the final answer?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic tool-call loop]\n")
     agent = build_agent()
 
     run_query(agent, "What was the root cause of the HikariCP incident?")

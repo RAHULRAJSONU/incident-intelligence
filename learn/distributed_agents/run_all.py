@@ -17,11 +17,19 @@ HOW TO RUN (from workspace root):
 """
 from __future__ import annotations
 
+import os
+import sys
 import time
 import uuid
+from pathlib import Path
 
 from langgraph.checkpoint.memory import MemorySaver
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from learn._common import is_mock_mode, print_primm_header
 from .shared import IncidentState
 from .orchestrator import build_graph
 
@@ -100,6 +108,25 @@ def _print_result(description: str, state: IncidentState, elapsed_ms: float) -> 
 # ---------------------------------------------------------------------------
 
 def main() -> None:
+    mock = is_mock_mode("--mock" in sys.argv)
+    if mock:
+        os.environ["LEARN_MOCK"] = "1"
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+    print_primm_header(
+        "LangGraph Multi-Agent Orchestration (Single-Process Fan-Out)",
+        subgoals=[
+            "Triage & Classify -> Route via Conditional Edge or Send Fan-Out",
+            "Execute Specialist Nodes -> Merge via operator.add Reducer",
+            "Checkpoint Thread State -> Replay Idempotently on Same thread_id",
+        ],
+        predict_questions=[
+            "Why does Query #4 trigger parallel Send fan-out instead of a single specialist node?",
+            "Why does Query #6 reuse thread_id and avoid invoking the LLM again?",
+        ],
+    )
+    print(f"  [mode] {'MOCK (offline deterministic)' if mock else 'LIVE (Groq)'}\n")
+
     print("=" * 65)
     print("  LANGGRAPH MULTI-AGENT SYSTEM")
     print("  Single process, compiled graph, no HTTP")

@@ -40,6 +40,11 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
+try:
+    from learn._common import is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, litellm_completion, print_primm_header
+
 
 # =============================================================================
 # VIRTUAL KEY DATA MODEL
@@ -307,13 +312,19 @@ def proxy_call(
       3. Record actual spend against the key
       4. Return response + spend metadata
     """
-    import litellm
-    from incident_intelligence.config import get_settings
+    if is_mock_mode():
+        api_key = "mock-key"
+        groq_model = "llama-3.3-70b-versatile"
+    else:
+        from incident_intelligence.config import get_settings
 
-    settings   = get_settings()
+        settings = get_settings()
+        api_key = settings.groq_api_key.get_secret_value()
+        groq_model = settings.groq_model
+
     model_map  = {
         "incident-fast":  f"groq/allam-2-7b",
-        "incident-smart": f"groq/{settings.groq_model}",
+        "incident-smart": f"groq/{groq_model}",
     }
     real_model = model_map.get(model, model)
 
@@ -322,10 +333,10 @@ def proxy_call(
     vk = registry.validate(raw_key, model, estimated_cost)   # raises on failure
 
     # --- Step 2: LLM call ---
-    response = litellm.completion(
+    response = litellm_completion(
         model      = real_model,
         messages   = messages,
-        api_key    = settings.groq_api_key.get_secret_value(),
+        api_key    = api_key,
         max_tokens = max_tokens,
         temperature= 0,
     )
@@ -359,6 +370,20 @@ def _hr(title: str) -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="24 — LiteLLM Virtual Keys & Per-Team Budget Governance",
+        subgoals=[
+            "Issue hashed scoped virtual keys with allowed_models, budget, and TTL",
+            "Validate authorization & estimated spend pre-flight before LLM dispatch",
+            "Record actual usage spend and rotate/revoke keys cleanly",
+        ],
+        predict_questions=[
+            "Why does VirtualKey store SHA-256(raw_key) instead of the plaintext key?",
+            "Why validate an estimated cost BEFORE calling the LLM instead of only after?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: full key lifecycle + simulated LLM dispatch]\n")
 
     registry = VirtualKeyRegistry()
 

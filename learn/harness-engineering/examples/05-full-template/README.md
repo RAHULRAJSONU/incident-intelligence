@@ -12,17 +12,13 @@ This is a complete production-ready agent template combining all patterns.
 
 ## Files
 
-- `agent.py` - Production agent implementation
+- `agent.py` - Production agent implementation (`main()` entrypoint)
 - `monitoring.py` - Monitoring and observability
 - `config.py` - Configuration management
-- `main.py` - Agent execution
 
 ## Run the Template
 
 ```bash
 # Run the production agent
-python main.py
-
-# With logging
-python main.py --log-level DEBUG
+uv run python learn/harness-engineering/examples/05-full-template/agent.py
 ```

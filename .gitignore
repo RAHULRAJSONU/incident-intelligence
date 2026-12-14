@@ -54,3 +54,6 @@ uv.lock
 *.bak
 *.swp
 *~
+
+# Learning progress tracker
+.learn_progress.json

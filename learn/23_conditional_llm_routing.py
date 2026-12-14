@@ -35,10 +35,20 @@ from langchain_groq import ChatGroq
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 
-from incident_intelligence.config import get_settings
+try:
+    from learn._common import is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, litellm_completion, print_primm_header
 
-settings = get_settings()
-_API_KEY = settings.groq_api_key.get_secret_value()
+if is_mock_mode():
+    _API_KEY = "mock-key"
+    _GROQ_MODEL = "llama-3.3-70b-versatile"
+else:
+    from incident_intelligence.config import get_settings
+
+    settings = get_settings()
+    _API_KEY = settings.groq_api_key.get_secret_value()
+    _GROQ_MODEL = settings.groq_model
 
 # ============================================================================
 # MODEL REGISTRY
@@ -67,7 +77,7 @@ MODELS = {
     ),
     "mid": ModelSpec(
         name        = "qwen3.8-27b (Groq)",
-        litellm_id  = f"groq/{settings.groq_model}",
+        litellm_id  = f"groq/{_GROQ_MODEL}",
         input_per_m  = 0.20,
         output_per_m = 0.40,
         context_window = 32_768,
@@ -81,7 +91,7 @@ MODELS = {
 # For this demo, "frontier" maps to mid (same API key, illustrates the pattern)
 MODELS["frontier"] = ModelSpec(
     name        = "qwen3.8-27b as frontier stand-in",
-    litellm_id  = f"groq/{settings.groq_model}",
+    litellm_id  = f"groq/{_GROQ_MODEL}",
     input_per_m  = 2.50,   # price shown as if it were GPT-4o for realism
     output_per_m = 10.0,
     context_window = 128_000,
@@ -93,7 +103,7 @@ def _call(tier: str, messages: list[dict], max_tokens: int = 300) -> dict[str, A
     """Single entry point for all LLM calls. Returns answer + usage metadata."""
     spec = MODELS[tier]
     t0 = time.perf_counter()
-    r = litellm.completion(
+    r = litellm_completion(
         model    = spec.litellm_id,
         messages = messages,
         api_key  = _API_KEY,
@@ -181,7 +191,12 @@ Question: {question}"""
 
 def classifier_tier(question: str) -> str:
     """Cost: ~20 tokens on the cheapest model."""
-    r = litellm.completion(
+    if is_mock_mode():
+        q = question.lower()
+        if any(w in q for w in ("why", "design", "runbook", "root cause", "compare")):
+            return "frontier" if "design" in q or "why" in q or "root cause" in q else "mid"
+        return "nano"
+    r = litellm_completion(
         model      = MODELS["nano"].litellm_id,
         messages   = [{"role": "user", "content": _CLASSIFIER_PROMPT.format(question=question)}],
         api_key    = _API_KEY,
@@ -435,6 +450,20 @@ def _sep(label: str) -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="23 — Conditional LLM Routing (4 Progressive Layers)",
+        subgoals=[
+            "Apply zero-token regex rules for obvious nano/frontier queries",
+            "Fall back to a tiny classifier only when rules return None",
+            "Aggregate signals (history, severity, user hint) inside a LangGraph node",
+        ],
+        predict_questions=[
+            "Why should Layer 1 rules run BEFORE the Layer 2 LLM classifier?",
+            "How does incident_sev='SEV-1' override a simple rule match in Layer 3?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic multi-layer routing]\n")
 
     # -------------------------------------------------------------------------
     # Layer 1: show rules alone (zero LLM cost)

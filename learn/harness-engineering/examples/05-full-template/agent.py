@@ -4,15 +4,55 @@ Production Agent Implementation
 This module implements a production-ready agent with all reliability patterns.
 """
 
+import ast
+import operator
+import sys
 import time
-import random
-from typing import Dict, List, Optional
+import uuid
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
 from dataclasses import dataclass
+
+_EXAMPLES_DIR = Path(__file__).resolve().parent.parent
+for _sub in ("02-circuit-breaker", "03-context-pruning", "04-rate-limiting"):
+    _p = str(_EXAMPLES_DIR / _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from monitoring import Monitoring, LogType, Logger, AgentLogLevel
 from context_manager import ContextManager
 from rate_limiter import RateLimiter, RateLimitConfig, RateLimitStrategy
 from circuit_breaker import CircuitBreaker
+
+
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def _safe_eval_math(expr: str) -> float | int:
+    """Evaluate basic arithmetic AST nodes without Python eval()."""
+    def _eval(node: ast.AST) -> float | int:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+            return _SAFE_OPS[type(node.op)](_eval(node.left), _eval(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+            return _SAFE_OPS[type(node.op)](_eval(node.operand))
+        raise ValueError(f"Unsupported expression node: {type(node).__name__}")
+
+    tree = ast.parse(expr, mode="eval")
+    return _eval(tree)
 
 
 class AgentTool:
@@ -50,8 +90,9 @@ class AgentTool:
 class ProductionAgent:
     """A production-ready agent with all reliability patterns."""
     
-    def __init__(self, name: str):
+    def __init__(self, name: str, responder: Optional[Callable[[str], str]] = None):
         self.name = name
+        self._responder = responder
         
         # Monitoring
         self.logger = Logger(name, "INFO")
@@ -102,19 +143,13 @@ class ProductionAgent:
         
         try:
             result = self.tool_circuit_breaker.call(tool.execute, input_data)
-            
-            if result["success"]:
-                self.total_success += 1
-            else:
-                self.total_failures += 1
-            
             return result
         except Exception as e:
             self.monitoring.log_error("tool_execution", str(e), "n/a")
             return {"success": False, "error": str(e)}
     
     def process_request(self, user_message: str) -> str:
-        request_id = str(id(user_message))[:8]
+        request_id = uuid.uuid4().hex[:8]
         start_time = time.time()
         
         self.logger.info(f"Processing request: {request_id}")
@@ -129,7 +164,7 @@ class ProductionAgent:
                 self.logger.info("Created context summary")
             
             time.sleep(0.01)
-            response = self._generate_response()
+            response = self._generate_response(user_message)
             
             self.context_manager.add_assistant_message(response)
             
@@ -151,13 +186,10 @@ class ProductionAgent:
             self.total_failures += 1
             return "Error processing request."
     
-    def _generate_response(self) -> str:
-        responses = [
-            "I understand. Let me help you with that.",
-            "Based on our conversation, I can assist you with that request.",
-            "I can help you explore that topic further.",
-        ]
-        return random.choice(responses)
+    def _generate_response(self, user_message: str) -> str:
+        if self._responder is not None:
+            return self._responder(user_message)
+        return f"[{self.name}] Processed: {user_message[:80]}"
     
     def run_conversation(self, messages: List[str]) -> List[str]:
         self.logger.info(f"Starting conversation with {len(messages)} messages")
@@ -193,11 +225,12 @@ def main():
         return {"results": f"Search results for {input_data.get('query', '')}"}
     
     def calculator_func(input_data: Dict) -> Dict:
+        expr = str(input_data.get("expression", "0")).strip()
         try:
-            result = eval(input_data.get("expression", "0")) if input_data.get("expression", "0").strip() else 0
+            result = _safe_eval_math(expr) if expr else 0
             return {"result": result}
-        except:
-            return {"error": "Invalid expression"}
+        except Exception as e:
+            return {"error": f"Invalid expression: {e}"}
     
     agent.register_tool("search", search_func, "Search for information")
     agent.register_tool("calculator", calculator_func, "Perform calculations")

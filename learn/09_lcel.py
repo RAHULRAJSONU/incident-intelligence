@@ -15,9 +15,12 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnablePassthrough
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
-llm = create_chat_model()
+llm = get_chat_model()
 
 # ---------------------------------------------------------------------------
 # 1. BASIC CHAIN — prompt | llm | parser
@@ -142,6 +145,20 @@ async def demo_async() -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="09 — LCEL (LangChain Expression Language)",
+        subgoals=[
+            "Compose prompt | llm | parser chains with the pipe operator",
+            "Fan out concurrent branches via RunnableParallel & RunnablePassthrough",
+            "Pre-process inputs with RunnableLambda and run sync / stream / async",
+        ],
+        predict_questions=[
+            "Why does defining classify_chain = classify_prompt | llm | StrOutputParser() make zero network calls?",
+            "In demo_lambda(), why does 'UNKNOWN-ID: ' get prepended before classification?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic Runnable pipeline]\n")
     demo_basic_chain()
     demo_parallel()
     demo_passthrough()

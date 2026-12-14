@@ -21,8 +21,7 @@ from a2a.types import (
     Message, Part, Role, Task, TaskState, TaskStatus, TaskStatusUpdateEvent,
 )
 
-from incident_intelligence.generation.chain import create_chat_model
-from .shared import PORTS, base_url
+from .shared import PORTS, base_url, create_chat_model
 
 # ---------------------------------------------------------------------------
 # A2A AgentCard — published at /.well-known/agent-card.json
@@ -67,8 +66,8 @@ PROMPT = ChatPromptTemplate.from_messages([
 # ---------------------------------------------------------------------------
 class TriageExecutor(AgentExecutor):
 
-    def __init__(self):
-        self._llm   = create_chat_model()
+    def __init__(self, mock: bool | None = None):
+        self._llm   = create_chat_model(mock=mock)
         self._chain = PROMPT | self._llm | StrOutputParser()
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:

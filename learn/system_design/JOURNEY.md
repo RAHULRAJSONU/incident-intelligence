@@ -111,7 +111,7 @@
 | File | Time | What You'll Learn |
 |------|------|-------------------|
 | `05_PRODUCTION_PATTERNS.md` | 1 hour | 10 production patterns |
-| `learn/28_production_agents.py` | 30 min | Production patterns demo |
+| `learn/production_agents/` | 30 min | Production patterns demo |
 | LangSmith setup | 15 min | Observability setup |
 
 ### Expected Outcomes

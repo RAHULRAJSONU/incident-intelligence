@@ -86,32 +86,41 @@ import time
 from openai import OpenAI
 from langchain_openai import ChatOpenAI
 
-from incident_intelligence.config import get_settings
+try:
+    from learn._common import is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, litellm_completion, print_primm_header
 
-settings = get_settings()
-os.environ.setdefault("GROQ_API_KEY", settings.groq_api_key.get_secret_value())
+if is_mock_mode():
+    GROQ_MODEL = "llama-3.3-70b-versatile"
+    API_KEY = "mock-key"
+else:
+    from incident_intelligence.config import get_settings
+
+    settings = get_settings()
+    GROQ_MODEL = settings.groq_model
+    API_KEY = settings.groq_api_key.get_secret_value()
+    os.environ.setdefault("GROQ_API_KEY", API_KEY)
 
 
 def demo_direct_litellm_as_proxy() -> None:
     """
-    When a real proxy server isn't running, litellm.completion() with
+    When a real proxy server isn't running, litellm_completion() with
     custom_llm_provider behaves like the proxy SDK — same interface,
     same unified cost tracking, same fallback logic.
 
     In production you'd point openai.base_url = "http://proxy:4000"
     """
-    import litellm
-
     print("=== LiteLLM as local proxy (no server needed for demo) ===")
 
     # Simulate a "proxy" call — same code works against real proxy or direct
-    response = litellm.completion(
-        model=f"groq/{settings.groq_model}",
+    response = litellm_completion(
+        model=f"groq/{GROQ_MODEL}",
         messages=[
             {"role": "system", "content": "You are a concise SRE assistant."},
             {"role": "user",   "content": "What is exponential backoff in one sentence?"},
         ],
-        api_key=settings.groq_api_key.get_secret_value(),
+        api_key=API_KEY,
         max_tokens=60,
         temperature=0,
         # In a real proxy deployment you'd instead pass:
@@ -239,6 +248,20 @@ LiteLLM Proxy — Interview Talking Points
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="21 — LiteLLM Proxy & Team Virtual Keys",
+        subgoals=[
+            "Call models through a provider-agnostic OpenAI-compatible proxy layer",
+            "Point ChatOpenAI at the proxy base_url + virtual API key",
+            "Configure YAML budgets, latency routing, and provider fallbacks",
+        ],
+        predict_questions=[
+            "Why does pointing ChatOpenAI at base_url='http://proxy:4000' eliminate vendor SDK coupling?",
+            "Where are virtual key spend caps enforced — in the app or at the proxy?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: local proxy call simulated]\n")
     demo_direct_litellm_as_proxy()
     demo_langchain_via_proxy_config()
     demo_proxy_config_yaml()

@@ -26,7 +26,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # SHARED TOOLS (intentionally slow to illustrate parallelism benefit of ReWOO)
@@ -76,7 +79,7 @@ class ReactState(TypedDict):
 
 
 def build_react_agent():
-    llm = create_chat_model().bind_tools(TOOLS)
+    llm = get_chat_model().bind_tools(TOOLS)
 
     def agent_node(state: ReactState) -> ReactState:
         return {"messages": [llm.invoke(state["messages"])]}
@@ -132,7 +135,7 @@ SOLVE_PROMPT = ChatPromptTemplate.from_messages(
 
 
 def run_rewoo(question: str) -> str:
-    llm = create_chat_model()
+    llm = get_chat_model()
 
     # Step 1: Plan
     plan_response = (PLAN_PROMPT | llm | StrOutputParser()).invoke({"question": question})
@@ -172,6 +175,20 @@ QUESTION = (
 )
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="14 — ReACT vs ReWOO Agent Architectures",
+        subgoals=[
+            "Run ReACT sequential observe -> decide -> act loop",
+            "Run ReWOO plan-all-upfront -> execute -> synthesise flow",
+            "Contrast latency & dependency trade-offs between sequential and parallel plans",
+        ],
+        predict_questions=[
+            "Why can ReWOO execute search_incidents_by_service and get_on_call_team concurrently?",
+            "When does ReACT beat ReWOO despite needing more LLM round-trips?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic ReACT & ReWOO trace]\n")
     print("=" * 60)
     print("QUESTION:", QUESTION)
     print()

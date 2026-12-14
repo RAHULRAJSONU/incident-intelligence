@@ -82,6 +82,7 @@ def mmr(query_emb, docs, doc_embs, lambda_param=0.7, top_k=2):
     doc_embs_norm = doc_embs / np.linalg.norm(doc_embs, axis=1, keepdims=True)
     
     selected = []
+    selected_scores = []
     remaining = list(range(len(docs)))
     
     for _ in range(top_k):
@@ -93,18 +94,20 @@ def mmr(query_emb, docs, doc_embs, lambda_param=0.7, top_k=2):
         
         # Diversity term (max similarity to selected)
         if selected:
-            sim_to_selected = doc_embs_norm[remaining] @ doc_embs_norm[selected]
+            sim_to_selected = doc_embs_norm[remaining] @ doc_embs_norm[selected].T
             max_sim = sim_to_selected.max(axis=1)
         else:
             max_sim = np.zeros(len(remaining))
         
         # MMR score
         mmr_score = lambda_param * relevance - (1 - lambda_param) * max_sim
-        best_idx = remaining[np.argmax(mmr_score)]
+        best_pos = int(np.argmax(mmr_score))
+        best_idx = remaining[best_pos]
         selected.append(best_idx)
+        selected_scores.append(float(mmr_score[best_pos]))
         remaining.remove(best_idx)
     
-    return [(docs[i], mmr_score[i]) for i in selected]
+    return [(docs[i], score) for i, score in zip(selected, selected_scores)]
 
 dense_emb = model.encode("refund policy")
 doc_embs = np.array([model.encode(d) for d in docs])

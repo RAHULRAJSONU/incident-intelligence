@@ -53,7 +53,7 @@ All architecture diagrams are in **Mermaid** format for easy visualization. See:
 
 ### Phase 3: Production Patterns (Week 3)
 - [ ] Read `05_PRODUCTION_PATTERNS.md` - 10 production patterns
-- [ ] Run demo: `python learn/28_production_agents.py`
+- [ ] Run demo: `uv run python -m learn.production_agents.03_production_server --mock`
 - [ ] Set up LangSmith tracing
 - [ ] Add token budget enforcement
 
@@ -278,7 +278,7 @@ All architecture diagrams are in **Mermaid** format for easy visualization. See:
 |------|-------|---------------|------------|---------------|
 | 1 | Core Concepts | `01_OVERVIEW.md`, `02_AGENT_ARCHITECTURES.md`, `03_RAG_ARCHITECTURES.md` | `distributed_agents/run_all.py` | Understand agent patterns and RAG variants |
 | 2 | Multi-Agent | `04_MEMORY_SYSTEMS.md`, `06_INTEGRATION.md` | `a2a_agents/run_all.py` | Build multi-agent systems |
-| 3 | Production | `05_PRODUCTION_PATTERNS.md` | `28_production_agents.py` | Add production patterns |
+| 3 | Production | `05_PRODUCTION_PATTERNS.md` | `production_agents/` | Add production patterns |
 | 4+ | Integration | `06_INTEGRATION.md`, `CHEATSHEET.md` | Custom project | Build your own system |
 
 ---

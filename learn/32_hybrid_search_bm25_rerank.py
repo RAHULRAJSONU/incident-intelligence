@@ -28,9 +28,13 @@ from typing import Any
 
 import numpy as np
 
-from incident_intelligence.embeddings.embedder import Embedder
 from incident_intelligence.retrieval.bm25_store import BM25Store
 from incident_intelligence.reranking.learning_to_rank import LearningToRankReranker
+
+try:
+    from learn._common import deterministic_embed_texts, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import deterministic_embed_texts, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # SAMPLE DATA: Incident summaries and documentation
@@ -265,9 +269,18 @@ def create_training_data() -> list[dict[str, Any]]:
 
 
 async def main() -> None:
-    print("=" * 70)
-    print("HYBRID SEARCH: BM25 + Learning-to-Rank")
-    print("=" * 70)
+    print_primm_header(
+        title="32 — Hybrid Search (BM25 + Dense Vector + Learning-to-Rank)",
+        subgoals=[
+            "Retrieve lexical exact-match candidates via BM25Store",
+            "Retrieve semantic candidates via vector similarity (or --mock hash embeddings)",
+            "Merge candidate signals and rerank with LearningToRankReranker",
+        ],
+        predict_questions=[
+            "Which retriever handles exact codes like 'ADR-3002' better: BM25 or dense embeddings?",
+            "Why does LTR compute features over BOTH BM25 and dense candidates before final top_k?",
+        ],
+    )
 
     # -----------------------------------------------------------------------
     # 1. SETUP
@@ -280,16 +293,27 @@ async def main() -> None:
     bm25_store.add_documents(SAMPLE_DOCS)
     print(f"Added {len(SAMPLE_DOCS)} documents to BM25 index")
 
-    # Initialize vector store (in-memory for demo)
-    # In production, this would use AsyncPostgresVectorStore
-    from sentence_transformers import SentenceTransformer
+    if is_mock_mode():
+        print("[Offline --mock mode: using deterministic 384-d embeddings instead of SentenceTransformer]")
 
-    embedder = Embedder()
-    embedder.model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+        class _MockEmbedder:
+            def embed_documents(self, texts: list[str]) -> np.ndarray:
+                return deterministic_embed_texts(texts)
+
+            def embed_query(self, text: str) -> np.ndarray:
+                return deterministic_embed_texts([text])[0]
+
+        embedder: Any = _MockEmbedder()
+    else:
+        from sentence_transformers import SentenceTransformer
+        from incident_intelligence.embeddings.embedder import Embedder
+
+        embedder = Embedder()
+        embedder.model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
 
     # Create in-memory vector store
     class InMemoryVectorStore:
-        def __init__(self, docs: list[dict], embedder: Embedder):
+        def __init__(self, docs: list[dict], embedder: Any):
             self.embedder = embedder
             self.documents = docs
             self.embeddings = embedder.embed_documents([d["content"] for d in docs])
@@ -323,7 +347,7 @@ async def main() -> None:
     print(f"Initialized vector store with {len(SAMPLE_DOCS)} documents")
 
     # Initialize LTR reranker
-    reranker = LearningToRankReranker()
+    reranker = LearningToRankReranker(embedder=embedder)
     print("Initialized LTR reranker")
 
     # -----------------------------------------------------------------------

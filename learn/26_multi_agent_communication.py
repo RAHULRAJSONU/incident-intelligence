@@ -59,7 +59,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # =============================================================================
 # PART 1 — MESSAGE ENVELOPE  (the universal currency of agent communication)
@@ -134,7 +137,7 @@ class AgentCard:
 class BaseAgent:
     def __init__(self, card: AgentCard):
         self.card = card
-        self._llm = create_chat_model()
+        self._llm = get_chat_model()
 
     def handle(self, message: AgentMessage) -> Any:
         raise NotImplementedError
@@ -398,7 +401,7 @@ WORKER_SYSTEM = {
 @tool
 def call_root_cause_worker(query: str) -> str:
     """Call the root cause analysis specialist for deep incident analysis."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     prompt = ChatPromptTemplate.from_messages([
         ("system", WORKER_SYSTEM["root_cause_worker"]),
         ("human", "{query}"),
@@ -408,7 +411,7 @@ def call_root_cause_worker(query: str) -> str:
 @tool
 def call_remediation_worker(query: str) -> str:
     """Call the remediation specialist for fix suggestions."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     prompt = ChatPromptTemplate.from_messages([
         ("system", WORKER_SYSTEM["remediation_worker"]),
         ("human", "{query}"),
@@ -418,7 +421,7 @@ def call_remediation_worker(query: str) -> str:
 @tool
 def call_runbook_worker(query: str) -> str:
     """Call the runbook specialist to retrieve a relevant runbook."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     prompt = ChatPromptTemplate.from_messages([
         ("system", WORKER_SYSTEM["runbook_worker"]),
         ("human", "{query}"),
@@ -440,7 +443,7 @@ Answer in one final message after receiving the worker result.
 
 
 def build_supervisor_graph():
-    llm = create_chat_model().bind_tools(SUPERVISOR_TOOLS)
+    llm = get_chat_model().bind_tools(SUPERVISOR_TOOLS)
 
     def supervisor_node(state: SupervisorState) -> SupervisorState:
         messages = [SystemMessage(content=SUPERVISOR_SYSTEM)] + state["messages"]
@@ -475,6 +478,20 @@ def _hr(title: str) -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="26 — Multi-Agent Communication, Idempotency, DLQ & Blackboard",
+        subgoals=[
+            "Register A2A-inspired AgentCards and dispatch correlated messages",
+            "Prevent duplicate execution using deterministic idempotency keys & DLQ",
+            "Coordinate workers via shared Blackboard and LangGraph Supervisor",
+        ],
+        predict_questions=[
+            "Why does dispatching the same AgentMessage twice return the cached result cleanly?",
+            "When an unroutable task_type arrives, why does the orchestrator move it to DLQ?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic multi-agent orchestration]\n")
 
     # --- Part 1: register agents ---
     _hr("1. AGENT REGISTRY (A2A-inspired AgentCards)")

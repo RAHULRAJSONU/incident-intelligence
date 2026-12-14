@@ -27,7 +27,21 @@ import litellm
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 
-from incident_intelligence.config import get_settings
+try:
+    from learn._common import is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, litellm_completion, print_primm_header
+
+def _runtime_config() -> tuple[str, str]:
+    if is_mock_mode():
+        return "mock-key", "llama-3.3-70b-versatile"
+    from incident_intelligence.config import get_settings
+
+    settings = get_settings()
+    return settings.groq_api_key.get_secret_value(), settings.groq_model
+
+
+API_KEY, GROQ_MODEL = _runtime_config()
 
 # ---------------------------------------------------------------------------
 # 1. TASK COMPLEXITY CLASSIFIER
@@ -57,13 +71,16 @@ moderate = comparison, summarisation, 2-3 step ("Compare INC-1001 and INC-1002")
 complex  = planning, code, multi-document synthesis ("Design a runbook for pool exhaustion")
 """
 
-settings = get_settings()
-API_KEY = settings.groq_api_key.get_secret_value()
-
-
 def classify_task(question: str) -> TaskComplexity:
     """Use cheapest model to classify task complexity."""
-    response = litellm.completion(
+    if is_mock_mode():
+        q = question.lower()
+        if any(w in q for w in ("design", "architect", "runbook", "plan")):
+            return TaskComplexity.COMPLEX
+        if any(w in q for w in ("compare", "summarise", "summarize", "versus")):
+            return TaskComplexity.MODERATE
+        return TaskComplexity.SIMPLE
+    response = litellm_completion(
         model=MODEL_TIERS[TaskComplexity.SIMPLE],
         messages=[
             {"role": "system", "content": CLASSIFY_SYSTEM},
@@ -90,7 +107,7 @@ def route_and_answer(question: str, context: str = "") -> dict[str, Any]:
     model = MODEL_TIERS[complexity]
 
     t0 = time.perf_counter()
-    response = litellm.completion(
+    response = litellm_completion(
         model=model,
         messages=[
             {"role": "system", "content": "You are a concise SRE incident analyst. Answer in 1-2 sentences."},
@@ -137,7 +154,7 @@ def cascading_answer(question: str, context: str = "") -> dict[str, Any]:
             continue
         try:
             t0 = time.perf_counter()
-            response = litellm.completion(
+            response = litellm_completion(
                 model=model,
                 messages=[
                     {"role": "system", "content":
@@ -190,7 +207,7 @@ def demo_litellm_unified() -> None:
 
     # All use the exact same litellm.completion() call
     models_to_try = [
-        f"groq/{settings.groq_model}",   # Groq
+        f"groq/{GROQ_MODEL}",            # Groq
         # "openai/gpt-4o-mini",           # OpenAI   (needs OPENAI_API_KEY)
         # "anthropic/claude-3-haiku",     # Anthropic (needs ANTHROPIC_API_KEY)
         # "bedrock/nova-micro",           # AWS Bedrock (needs AWS creds)
@@ -198,7 +215,7 @@ def demo_litellm_unified() -> None:
 
     for model in models_to_try:
         try:
-            r = litellm.completion(
+            r = litellm_completion(
                 model=model,
                 messages=[{"role": "user", "content": question}],
                 api_key=API_KEY,
@@ -234,6 +251,20 @@ def demo_litellm_unified() -> None:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="19 — Multi-LLM Routing & Cascading Fallback",
+        subgoals=[
+            "Classify incoming query complexity on a cheap/fast model",
+            "Route simple vs complex prompts to the matching model tier",
+            "Escalate to larger tiers only when cheap tier expresses uncertainty or errors",
+        ],
+        predict_questions=[
+            "Why does cascading_answer skip adjacent tiers that point to the same model string?",
+            "Roughly how much cheaper per token is routing simple queries to an 8B tier vs 70B?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic complexity routing & fallback]\n")
     CONTEXT = """\
 INC-1001: HikariCP pool exhausted because v4.18.2 added an unindexed query
 on customer_sessions. Duration: 46 minutes. Fix: rollback + composite index.

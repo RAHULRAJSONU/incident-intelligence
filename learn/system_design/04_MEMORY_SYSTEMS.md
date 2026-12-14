@@ -71,7 +71,7 @@ session:{thread_id} → {
 }
 ```
 
-### Implementation (from `29_memory_system.py`)
+### Implementation (from `learn/memory_system/01_session_and_procedural.py`)
 
 ```python
 import redis

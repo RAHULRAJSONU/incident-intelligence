@@ -1,102 +1,20 @@
 """
 CONCEPT: Ontology Fundamentals for Incident Intelligence RAG
 ============================================================
-An ontology is a formal specification of shared concepts and their relationships.
-In RAG, ontologies help:
-
-1. Disambiguate terms (e.g., "cache" could mean Redis, CDN, or CPU cache)
-2. Capture relationships (e.g., "INC-1001 was caused by" -> "HikariCP exhaustion")
-3. Enable semantic query expansion (find related concepts automatically)
-4. Support reasoning (infer new facts from existing ones)
-
-ONTLOGY COMPONENTS
-==================
-- Classes/Concepts: Categories of things (Incident, Service, Runbook, Protocol)
-- Properties/Attributes: Characteristics of classes (severity, createdAt, affectedService)
-- Relationships: How concepts connect (causedBy, violates, coveredBy)
-- Individuals: Specific instances (INC-1001, customer-api, RB-2001)
-- Axioms: Rules/constraints (all SEV-1 incidents must have a rootCause)
-
-IMPLEMENTATION APPROACH
-=======================
-This tutorial uses the Web Ontology Language (OWL) and RDF vocabulary
-to define an incident intelligence ontology.
+Companion conceptual notes: learn/ontology/01_ontology_basics_README.md
 
 Run: uv run python learn/ontology/01_ontology_basics.py
 """
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from learn._common import print_primm_header
+
+# Concept notes live in learn/ontology/01_ontology_basics_README.md
 # ============================================================================
-# PART 1: ONTOLOGY DESIGN PRINCIPLES
-# ============================================================================
-
-ONTOLOGY_DESIGN_GUIDELINES = """
-Ontology Design Principles for TechnicalIncident Intelligence:
-
-1. Open World Assumption
-   - The knowledge base is incomplete by default
-   - Absence of a fact doesn't mean it's false
-   - Supports incremental knowledge addition
-
-2. Unique Name Assumption
-   - Different names refer to different things
-   - INC-1001 and INC-1002 are distinct incidents
-   - Enables reliable linking across documents
-
-3. Domain-Specific Taxonomy
-   - Core concepts: Incident, Service, Component, Protocol, Metric
-   - Relationships: causedBy, affects, mitigatedBy, referencedIn
-   - Hierarchies: SEV-1 > SEV-2 (severity levels)
-
-4. Granularity Trade-offs
-   - Fine-grained: Separate classes for HikariCP, PostgreSQL, Redis
-   - Coarse-grained: Generic "Component" class with type attribute
-   - Recommendation: Start coarse, refine based on query patterns
-
-5. Cardinality Constraints
-   - An incident has exactly 1 rootCause
-   - An incident can have multiple affectedServices
-   - A runbook covers multiple incident types
-"""
-
-# ============================================================================
-# PART 2: ONTOLOGY TERMINOLOGY
-# ============================================================================
-
-ONTology_TERMINOLOGY = """
-Key Ontology Terms in RAG Context:
-
-Entity/Class         | Example              | Description
----------------------|----------------------|----------------------------------
-Incident             | INC-1001             | A specific incident report
-Service              | customer-api         | A microservice
-Component            | HikariCP             | A software component
-Protocol             | Resilience4j         | A resilience pattern
-Metric               | hikaricp_connections | A monitored metric
-Runbook              | RB-2001              | An operational procedure
-ADR                  | ADR-3002             | Architecture Decision Record
-PRD                  | PRD-4001             | Product Requirement Document
-
-Relationship         | Example                          | Description
----------------------|----------------------------------|----------------------------------
-causedBy             | INC-1001 causedBy HikariCP       | Root cause relationship
-affects              | INC-1001 affects customer-api    | Impact relationship
-violates             | INC-1001 violates ADR-3002       | Policy violation
-mitigatedBy          | INC-1001 mitigatedBy RB-2001     | Resolution relationship
-referencedIn         | ADR-3002 referencedIn INC-1001   | Cross-reference
-covers               | RB-2001 covers HikariCP          | Scope relationship
-governs              | ADR-3002 governs customer-api    | Policy governance
-
-Attribute            | Example                          | Type
----------------------|----------------------------------|------------------
-severity             | INC-1001 hasSeverity SEV-1       | Enumeration
-createdAt            | INC-1001 hasCreatedAt 2026-09-12 | DateTime
-durationMinutes      | INC-1001 hasDuration 46          | Integer
-status               | ADR-3002 hasStatus accepted      | Enumeration
-author               | INC-1001 hasAuthor "Maya Lin"    | String
-"""
-
-# ============================================================================
-# PART 3: SIMPLE ONTOLOGY DEFINITION (Python Dictionary Format)
+# PART 1: SIMPLE ONTOLOGY DEFINITION (Python Dictionary Format)
 # ============================================================================
 
 # This is a lightweight ontology representation using Python dictionaries
@@ -304,6 +222,14 @@ INCIDENT_KNOWLEDGE_GRAPH = [
     
     # INC-1001 mitigated by runbook
     ("ex:INC-1001", "ii:mitigatedBy", "ex:RB-2001"),
+
+    # INC-1004 facts (shares customer-api & HikariCP to demonstrate relationship inference)
+    ("ex:INC-1004", "rdf:type", "ii:Incident"),
+    ("ex:INC-1004", "ii:hasId", "INC-1004"),
+    ("ex:INC-1004", "ii:hasSeverity", "SEV-2"),
+    ("ex:INC-1004", "ii:causedBy", "ex:HikariCP"),
+    ("ex:INC-1004", "ii:affects", "ex:customer-api"),
+    ("ex:INC-1004", "ii:mitigatedBy", "ex:RB-2001"),
     
     # ADR-3002 facts
     ("ex:ADR-3002", "rdf:type", "ii:ADR"),
@@ -403,74 +329,37 @@ def get_violated_policies(ontology: dict, incident_id: str) -> list[str]:
 # ============================================================================
 
 def demo_ontology_basics():
-    """Demonstrate ontology concepts and querying."""
-    
-    print("=" * 70)
-    print("ONTOLOGY DESIGN PRINCIPLES")
-    print("=" * 70)
-    print(ONTOLOGY_DESIGN_GUIDELINES)
-    
-    print("\n" + "=" * 70)
-    print("ONTology TERMINOLOGY")
-    print("=" * 70)
-    print(ONTology_TERMINOLOGY)
-    
-    print("\n" + "=" * 70)
-    print("KNOWLEDGE GRAPH TRIPLES (Sample)")
-    print("=" * 70)
+    """Demonstrate ontology schema inspection, triples, and reasoning."""
+    print(
+        f"Schema classes ({len(INCIDENT_INTELLIGENCE_ONTOLOGY['classes'])}):",
+        ", ".join(INCIDENT_INTELLIGENCE_ONTOLOGY["classes"].keys()),
+    )
     print(f"Total triples in knowledge graph: {len(INCIDENT_KNOWLEDGE_GRAPH)}")
     print("Sample triples:")
     for triple in INCIDENT_KNOWLEDGE_GRAPH[:5]:
         print(f"  {triple[0]:20s} {triple[1]:20s} {triple[2]}")
-    
-    print("\n" + "=" * 70)
-    print("REASONING EXAMPLES")
-    print("=" * 70)
-    
-    # Find incidents related to INC-1001
-    print("\n1. Incidents related to INC-1001:")
+
+    print("\nReasoning examples:")
     related = infer_related_incidents(INCIDENT_INTELLIGENCE_ONTOLOGY, "INC-1001")
-    for inc in related:
-        print(f"   - {inc} (shares cause, affected service, or violated policy)")
-    
-    # Find runbooks for HikariCP
-    print("\n2. Runbooks covering HikariCP:")
+    print("  1. Incidents related to INC-1001:", related)
     runbooks = find_runbooks_for_component(INCIDENT_INTELLIGENCE_ONTOLOGY, "HikariCP")
-    for rb in runbooks:
-        print(f"   - {rb}")
-    
-    # Find policies violated by INC-1001
-    print("\n3. Policies violated by INC-1001:")
+    print("  2. Runbooks covering HikariCP:", runbooks)
     policies = get_violated_policies(INCIDENT_INTELLIGENCE_ONTOLOGY, "INC-1001")
-    for p in policies:
-        print(f"   - {p}")
-    
-    print("\n" + "=" * 70)
-    print("KEY INSIGHTS")
-    print("=" * 70)
-    print("""
-1. ONTOLOGY ENRICHES RAG BY:
-   - Structuring unstructured incident text into machine-readable facts
-   - Enabling semantic query expansion (find related incidents automatically)
-   - Supporting reasoning (infer new relationships from existing data)
-
-2. RAG + ONTOLOGY HYBRID APPROACH:
-   - Use vector search for natural language queries
-   - Use ontology traversal for structured questions ("find incidents caused by X")
-   - Combine both for hybrid queries ("incidents similar to INC-1001 that also violated ADR-3002")
-
-3. ONTOLOGY EVOLUTION:
-   - Start with a simple schema based on your document types
-   - Expand based on query patterns and reasoning needs
-   - Keep it lightweight; you don't need full OWL-DL for RAG
-
-4. IMPLEMENTATION PATH:
-   - Phase 1: Define core classes and relationships (done in this tutorial)
-   - Phase 2: Populate knowledge graph from existing documents
-   - Phase 3: Implement query routing (NL -> ontology traversal or vector search)
-   - Phase 4: Add reasoning rules for advanced queries
-""")
+    print("  3. Policies violated by INC-1001:", policies)
+    print("\nSee learn/ontology/01_ontology_basics_README.md for concept reference.")
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="Ontology 01 — Schema, Triples & Reasoning",
+        subgoals=[
+            "Define entity classes, properties, and ontology relationships",
+            "Represent facts as (subject, predicate, object) RDF triples",
+            "Infer related incidents and applicable runbooks via shared components",
+        ],
+        predict_questions=[
+            "Why can infer_related_incidents('INC-1001') link INC-1004 even without a direct INC-to-INC edge?",
+            "What distinguishes the Open World Assumption from strict relational DB schemas?",
+        ],
+    )
     demo_ontology_basics()

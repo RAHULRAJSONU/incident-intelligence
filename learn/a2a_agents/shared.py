@@ -11,6 +11,17 @@ WHAT IS DIFFERENT FROM distributed_agents/shared.py
 """
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from learn._common import get_chat_model, is_mock_mode
+
 PORTS = {
     "triage":      9101,
     "root-cause":  9102,
@@ -21,3 +32,10 @@ PORTS = {
 
 def base_url(name: str) -> str:
     return f"http://127.0.0.1:{PORTS[name]}"
+
+
+def create_chat_model(mock: bool | None = None) -> Any:
+    """Return live ChatGroq if configured, else deterministic MockChatModel."""
+    if is_mock_mode(mock):
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    return get_chat_model(mock=mock)

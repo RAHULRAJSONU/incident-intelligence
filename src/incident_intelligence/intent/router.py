@@ -5,11 +5,12 @@ This module provides a router that routes classified queries to appropriate
 retrieval methods (vector search, knowledge graph traversal, or hybrid).
 """
 
-from typing import Dict, Any, Optional
+from typing import Any, Callable, Dict, Optional
 from dataclasses import dataclass
 
 from incident_intelligence.intent.classifier import default_classifier, IntentClassifier
 from incident_intelligence.intent.types import QueryIntent
+from incident_intelligence.ontology.knowledge_graph import KnowledgeGraph
 
 
 @dataclass
@@ -34,8 +35,19 @@ class IntentRouter:
     - general → vector_search (general knowledge)
     """
     
-    def __init__(self, classifier: IntentClassifier = None):
+    def __init__(
+        self,
+        classifier: IntentClassifier = None,
+        knowledge_graph: Optional[KnowledgeGraph] = None,
+    ):
         self.classifier = classifier or default_classifier
+        self._knowledge_graph = knowledge_graph
+
+    @property
+    def knowledge_graph(self) -> KnowledgeGraph:
+        if self._knowledge_graph is None:
+            self._knowledge_graph = KnowledgeGraph.from_default_dataset()
+        return self._knowledge_graph
     
     def route(self, query: str) -> RoutingResult:
         """
@@ -107,6 +119,54 @@ class IntentRouter:
             "entities": routing_result.entities,
             "reasoning": routing_result.reasoning,
             "available_methods": available_methods,
+        }
+
+    def execute_route(
+        self,
+        query: str,
+        vector_fn: Optional[Callable[[str, int], list[dict[str, Any]]]] = None,
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Classify a query, select retrieval strategy, and execute KG / vector retrieval."""
+        routing = self.route(query)
+        method = routing.retrieval_method
+        results: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        def _append_unique(items: list[dict[str, Any]]) -> None:
+            for item in items:
+                doc_id = str(item.get("id") or item.get("doc_id") or len(results))
+                if doc_id not in seen_ids:
+                    seen_ids.add(doc_id)
+                    results.append(item)
+
+        kg_hits: list[dict[str, Any]] = []
+        vec_hits: list[dict[str, Any]] = []
+        if method in ("kg_traversal", "hybrid"):
+            kg_hits = self.knowledge_graph.traverse_query(
+                query, entities=routing.entities, top_k=top_k
+            )
+        if method in ("vector_search", "hybrid") and vector_fn is not None:
+            vec_hits = vector_fn(query, top_k)
+
+        if method == "hybrid" and kg_hits and vec_hits:
+            # Interleave KG and vector candidates so hybrid results represent both sources within top_k.
+            for idx in range(max(len(kg_hits), len(vec_hits))):
+                if idx < len(kg_hits):
+                    _append_unique([kg_hits[idx]])
+                if idx < len(vec_hits):
+                    _append_unique([vec_hits[idx]])
+        else:
+            _append_unique(kg_hits)
+            _append_unique(vec_hits)
+
+        return {
+            "query": query,
+            "retrieval_method": method,
+            "intent": routing.intent,
+            "confidence": routing.confidence,
+            "entities": routing.entities,
+            "results": results[:top_k],
         }
 
 

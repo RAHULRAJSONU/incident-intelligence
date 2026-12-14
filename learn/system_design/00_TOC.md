@@ -44,7 +44,7 @@
 
 ### Week 3: Production Patterns
 1. Read **[05_PRODUCTION_PATTERNS.md](05_PRODUCTION_PATTERNS.md)**
-2. Run demo: `python learn/28_production_agents.py`
+2. Run demo: `uv run python -m learn.production_agents.01_tracing_and_budgets --mock` (see `learn/production_agents/`)
 3. Set up LangSmith tracing
 4. Add token budget enforcement
 

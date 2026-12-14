@@ -25,7 +25,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # KNOWLEDGE BASE (simulates the PGVectorStore + PostgreSQL backend)
@@ -141,7 +144,7 @@ class ChatState(TypedDict):
 
 
 def call_model(state: ChatState) -> ChatState:
-    llm = create_chat_model()
+    llm = get_chat_model()
     llm_with_tools = llm.bind_tools(TOOLS)
     # Prepend system message if not already present
     messages = state["messages"]
@@ -204,4 +207,18 @@ def chat_session() -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="10 — Agentic Chatbot with Multi-Turn Memory",
+        subgoals=[
+            "Combine short-term thread state (MemorySaver) with external search tools",
+            "Bind semantic + episodic tools to the LangGraph agent loop",
+            "Reuse the same thread_id across turns so context carries forward",
+        ],
+        predict_questions=[
+            "What happens if you pass a new thread_id on turn 2?",
+            "Why does MemorySaver fail in multi-worker production without PostgresSaver?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: MemorySaver + deterministic tools]\n")
     chat_session()

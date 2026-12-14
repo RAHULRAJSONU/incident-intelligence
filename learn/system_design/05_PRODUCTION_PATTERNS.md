@@ -8,7 +8,7 @@ Learning patterns in isolation is easy. Production requires:
 - **Security**: Prevent prompt injection, RBAC violations
 - **Cost Control**: Enforce budgets, optimize token usage
 
-This section covers patterns from `28_production_agents.py` and `20_resiliency.py`.
+This section covers patterns from `learn/production_agents/` and `20_resiliency.py`.
 
 ---
 
@@ -384,7 +384,7 @@ def call_llm_with_rate_limit(llm, messages):
 └───────────────────────────────────────────────────────────────┘
 ```
 
-### Code Example (from `28_production_agents.py`)
+### Code Example (from `learn/10_agentic_chatbot.py` & `learn/distributed_agents/`)
 
 ```python
 from langgraph.checkpoint.memory import MemorySaver

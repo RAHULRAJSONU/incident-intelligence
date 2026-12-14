@@ -47,7 +47,10 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # SHARED KNOWLEDGE BASE
@@ -72,7 +75,7 @@ _llm = None
 def _get_llm():
     global _llm
     if _llm is None:
-        _llm = create_chat_model()
+        _llm = get_chat_model()
     return _llm
 
 def _ask(system: str, human: str, **kwargs) -> str:
@@ -576,6 +579,20 @@ def print_comparison():
 # MAIN
 # =============================================================================
 if __name__ == "__main__":
+    print_primm_header(
+        title="27 — Advanced RAG Architectures (Graph, CRAG, Adaptive, Agentic, Federated)",
+        subgoals=[
+            "Contrast 5 RAG topologies matched to query & data structure",
+            "Execute Graph RAG traversal, CRAG grading, Adaptive routing, Agentic loops, and Federated fan-out",
+            "Choose the minimal architecture from the decision matrix",
+        ],
+        predict_questions=[
+            "When does Graph RAG succeed where flat vector top-k retrieval fails?",
+            "What distinguishes CRAG (Corrective RAG) from Adaptive RAG?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: running all 5 RAG architectures]\n")
     demo_graph_rag()
     demo_crag()
     demo_adaptive()

@@ -13,7 +13,10 @@ from enum import Enum
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
 
-from incident_intelligence.generation.chain import create_chat_model
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # 1. DEFINE THE OUTPUT SCHEMA
@@ -106,7 +109,7 @@ query into systemic retry amplification.
 
 def demo_extraction() -> None:
     """Extract structured incident fields from free text."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     # .with_structured_output() injects the JSON schema via tool-calling
     structured_llm = llm.with_structured_output(IncidentSummary)
     chain = EXTRACT_PROMPT | structured_llm
@@ -130,7 +133,7 @@ def demo_extraction() -> None:
 
 def demo_classification() -> None:
     """Classify incident root cause category."""
-    llm = create_chat_model()
+    llm = get_chat_model()
     structured_llm = llm.with_structured_output(ClassifiedIncident)
     chain = CLASSIFY_PROMPT | structured_llm
 
@@ -143,5 +146,19 @@ def demo_classification() -> None:
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="06 — Structured Output with Pydantic",
+        subgoals=[
+            "Define constrained Pydantic schemas & Enums (SeverityLevel, RootCauseCategory)",
+            "Bind schemas via .with_structured_output() so invalid fields fail fast",
+            "Serialize validated models cleanly to JSON",
+        ],
+        predict_questions=[
+            "What fails if the LLM returns duration_minutes=-5 against Field(ge=0)?",
+            "Why does IncidentSummary use Enum instead of plain str for severity?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: using MockChatModel.with_structured_output()]\n")
     demo_extraction()
     demo_classification()

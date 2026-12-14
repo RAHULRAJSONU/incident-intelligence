@@ -14,8 +14,7 @@ from a2a.types import (
     Task, TaskState, TaskStatus, TaskStatusUpdateEvent,
 )
 
-from incident_intelligence.generation.chain import create_chat_model
-from .shared import PORTS, base_url
+from .shared import PORTS, base_url, create_chat_model
 from .triage_agent import _extract_text, _text_message, Role
 
 CARD = AgentCard(
@@ -68,8 +67,8 @@ PROMPT = ChatPromptTemplate.from_messages([
 
 class RootCauseExecutor(AgentExecutor):
 
-    def __init__(self):
-        self._llm   = create_chat_model()
+    def __init__(self, mock: bool | None = None):
+        self._llm   = create_chat_model(mock=mock)
         self._chain = PROMPT | self._llm | StrOutputParser()
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:

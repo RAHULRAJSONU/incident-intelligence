@@ -1,4 +1,8 @@
-# NaiveRAG Learning Path
+# NaiveRAG Learning Path (External Reference + Runnable Python Labs)
+
+> [!NOTE]
+> **Curriculum Scope Note:** The theoretical Markdown guides under `modules/` document an external **NaiveRAG** architecture built around Gemini (`google-generativeai`) and e-commerce sample docs (`rag.cli`).
+> For the **Incident Intelligence** repository stack (Groq + pgvector + offline `--mock`), see [learn/README.md](file:///C:/ws/incident-intelligence/learn/README.md) and the self-contained Python labs in [practical/](file:///C:/ws/incident-intelligence/learn/naiverag/practical/README.md).
 
 A comprehensive guide to understanding and implementing the NaiveRAG production-grade RAG system.
 

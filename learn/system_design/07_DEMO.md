@@ -35,8 +35,10 @@ This demo shows the **actual output** from running the distributed multi-agent s
   triage   : root_cause
   total_ms : 1706ms
   [rootcause-agent/root_cause] 1) Direct cause: The unindexed JPA query on the 18.4M?row?`customer_sessions` table (v4.18.2) produced extremely slow queries that kept HikariCP connections occupied until the pool (30?conn/pod) was 
-  Note: Query 6 took 1706ms vs 1974ms for Query 1
-        Same thread_id = checkpointer hit = no LLM calls
+  Note: Query 6 re-used thread_id="q1-demo" across invocations. In
+        distributed_agents/run_all.py, checkpointer state is keyed by thread_id,
+        so inspect state transitions carefully: calling graph.invoke(new_input, config)
+        still executes nodes for the new invocation unless short-circuited in state.
   [triage] classifying: How do we fix Kafka consumer lag from a rebalance storm?
   [triage] → remediation
   [router] route → remediation_node
@@ -73,13 +75,13 @@ This demo shows the **actual output** from running the distributed multi-agent s
   [remediation] suggesting fixes for: Why did INC-1001 happen and how do we prevent it next time?
   [remediation] done: 1. Roll back thecustomer‑apiservice to the stable version
 =================================================================
-  4. Parallel fan-out — root cause + remediation in one query
+  4. Query routing example — INC-1001 remediation lookup
   Q: Why did INC-1001 happen and how do we prevent it next time?
 =================================================================
   corr_id  : 2702fdff-3b0e-4777...
   triage   : remediation
   total_ms : 1806ms
-  [remediation-agent/remediation] 1. Roll back the?customer?api?service to the stable version?v4.18.1?to eliminate the regression that triggered the outage???INC?1001.  
+  [remediation-agent/remediation] 1. Roll back the customer-api service to the stable version v4.18.1 to eliminate the regression that triggered the outage (INC-1001).
   [triage] FORCED task_type=root_cause
   [router] route → rootcause_node
   [rootcause] analysing: How many incidents do we have by severity?
@@ -229,7 +231,7 @@ cd c:\ws\incident-intelligence
 
 1. Try `python learn/a2a_agents/run_all.py` for A2A multi-agent system
 2. Review `learn/31_intent_classification.py` for intent classification
-3. Add production patterns from `learn/28_production_agents.py`
+3. Add production patterns from `learn/production_agents/`
 4. Set up LangSmith tracing for observability
 
 ---

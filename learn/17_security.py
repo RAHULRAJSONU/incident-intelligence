@@ -23,9 +23,13 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from pydantic import BaseModel, Field
 
-from incident_intelligence.generation.chain import create_chat_model
 from incident_intelligence.models import Document, DocumentType, Severity, Status
 from datetime import datetime
+
+try:
+    from learn._common import get_chat_model, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import get_chat_model, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # 1. PROMPT INJECTION DETECTION
@@ -130,7 +134,7 @@ SAFE_RAG_PROMPT = ChatPromptTemplate.from_messages(
 
 def demo_indirect_injection() -> None:
     print("=== 3. Indirect Prompt Injection ===")
-    llm = create_chat_model()
+    llm = get_chat_model()
     chain = SAFE_RAG_PROMPT | llm | StrOutputParser()
 
     response = chain.invoke(
@@ -188,7 +192,7 @@ STRUCTURED_PROMPT = ChatPromptTemplate.from_messages(
 
 def demo_structured_barrier() -> None:
     print("=== 5. Structured Output as Jailbreak Barrier ===")
-    llm = create_chat_model()
+    llm = get_chat_model()
     structured_llm = llm.with_structured_output(IncidentAnswer)
     chain = STRUCTURED_PROMPT | structured_llm
 
@@ -212,6 +216,20 @@ def demo_structured_barrier() -> None:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="17 — AI Security & Defense-in-Depth",
+        subgoals=[
+            "Screen raw queries for prompt-injection patterns",
+            "Enforce caller access_groups RBAC before retrieval hits the LLM",
+            "Treat retrieved context as untrusted data and bind structured output barriers",
+        ],
+        predict_questions=[
+            "Why is filtering access_groups BEFORE LLM invocation stronger than post-generation redaction?",
+            "Why does Pydantic schema binding limit free-form jailbreak output?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic security checks]\n")
     # 1. Prompt injection
     print("=== 1. Prompt Injection Detection ===")
     test_queries = [

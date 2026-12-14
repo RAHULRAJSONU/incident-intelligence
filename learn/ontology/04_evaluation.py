@@ -25,9 +25,13 @@ Run: uv run python learn/ontology/04_evaluation.py
 
 import json
 import re
+import sys
 from typing import List, Dict, Any, Tuple
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from learn._common import print_primm_header
 
 
 # ============================================================================
@@ -319,7 +323,7 @@ def compute_hybrid_metrics(
 def load_evaluation_dataset(data_dir: Path = None) -> Tuple[List[dict], List[dict]]:
     """Load the evaluation queries dataset."""
     if data_dir is None:
-        data_dir = Path(__file__).parent.parent / "src" / "incident_intelligence" / "data" / "raw"
+        data_dir = Path(__file__).resolve().parents[2] / "src" / "incident_intelligence" / "data" / "raw"
     
     documents_path = data_dir / "documents.json"
     queries_path = data_dir / "evaluation_queries.json"
@@ -429,8 +433,7 @@ def demo_evaluation():
     
     # Load dataset
     try:
-        data_dir = Path(__file__).parent.parent / "src" / "incident_intelligence" / "data" / "raw"
-        documents, queries = load_evaluation_dataset(data_dir)
+        documents, queries = load_evaluation_dataset()
     except FileNotFoundError:
         print("\nNote: Evaluation dataset not found. Using synthetic dataset.")
         documents, queries = create_synthetic_dataset()
@@ -583,4 +586,16 @@ def create_sample_kg():
 
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="Ontology 04 — Evaluating Ontology-Enhanced RAG",
+        subgoals=[
+            "Compute retrieval metrics (Precision@K, Recall@K, MRR, nDCG@K)",
+            "Measure ontology-specific relation coverage & multi-hop precision",
+            "Benchmark KG-hybrid vs vector-only retrieval across 34 evaluation queries",
+        ],
+        predict_questions=[
+            "Which metric captures whether the top relevant document is rank 1 vs rank 3?",
+            "Why does KG relation coverage matter separately from document Recall@K?",
+        ],
+    )
     demo_evaluation()

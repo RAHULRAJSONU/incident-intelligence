@@ -36,6 +36,14 @@ dependencies = [
     "uvicorn[standard]>=0.56.0",
 ]
 
+[project.optional-dependencies]
+learn = [
+    "fastmcp>=2.0.0",
+    "pyjwt>=2.0.0",
+    "redis>=5.0.0",
+    "requests>=2.31.0",
+]
+
 [project.scripts]
 incident-intelligence = "incident_intelligence:main"
 

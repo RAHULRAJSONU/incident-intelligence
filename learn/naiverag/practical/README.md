@@ -15,16 +15,16 @@ This folder contains **hands-on labs** to learn NaiveRAG step-by-step. Each lab 
 
 ## Labs
 
-| Lab | Topic | Time | Files Covered |
-|-----|-------|------|---------------|
-| **0** | Quickstart: Mini RAG in 10 min | 15 min | Overall flow |
-| **1** | Document Loaders | 30 min | Loaders, structure |
-| **2** | Cleaning & PII Redaction | 25 min | Text cleanup,Presidio |
-| **3** | Chunking Strategies | 30 min | Recursive, Markdown, Sentence |
-| **4** | Embeddings & Retrieval | 45 min | Embed models, cosine, BM25 |
-| **5** | Hybrid Retrieval | 30 min | RRF, MMR, Abstention |
-| **6** | Generation & Citations | 30 min | Prompting, citations, streaming |
-| **7** | Production Features | 30 min | ACL, caching, guardrails |
+| Lab | Topic | Time | Runnable Script |
+|-----|-------|------|-----------------|
+| **0** | Quickstart: Mini RAG in 10 min | 15 min | [lab01_quickstart.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab01_quickstart.py) |
+| **1** | Document Loaders | 30 min | [lab02_loaders.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab02_loaders.py) |
+| **2** | Cleaning & PII Redaction | 25 min | [lab03_cleaning_pii.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab03_cleaning_pii.py) |
+| **3** | Chunking Strategies | 30 min | [lab04_chunking.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab04_chunking.py) |
+| **4** | Embeddings & Retrieval | 45 min | [lab05_embedding.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab05_embedding.py) |
+| **5** | Hybrid Retrieval | 30 min | [lab06_retrieval_rrf_mmr.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab06_retrieval_rrf_mmr.py) |
+| **6** | Generation & Citations | 30 min | [lab07_generation.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab07_generation.py) |
+| **7** | Production Features | 30 min | [lab08_production.py](file:///C:/ws/incident-intelligence/learn/naiverag/practical/lab08_production.py) |
 
 ---
 

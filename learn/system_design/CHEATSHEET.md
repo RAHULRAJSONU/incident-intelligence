@@ -139,11 +139,11 @@ flowchart TD
 | Runaway requests | **Timeout + Fallback** | `learn/20_resiliency.py` |
 | Cost control | **Token Budget** | `learn/18_token_budget.py` |
 | API limits | **Rate Limiting** | `learn/20_resiliency.py` |
-| User retries | **Idempotency** | `learn/28_production_agents.py` |
+| User retries | **Idempotency** | `learn/production_agents/02_failure_resilience.py` |
 | Provider outage | **Fallback Providers** | `learn/20_resiliency.py` |
 | Security attacks | **Injection Detection** | `learn/17_security.py` |
 | Multi-tenant | **RBAC** | `learn/17_security.py` |
-| Debugging | **Observability** | `learn/28_production_agents.py` |
+| Debugging | **Observability** | `learn/production_agents/01_tracing_and_budgets.py` |
 
 ---
 
@@ -317,8 +317,9 @@ flowchart TD
 - `learn/18_token_budget.py` — Token budgeting
 - `learn/20_resiliency.py` — Resiliency patterns
 - `learn/21_litellm_proxy.py` — LiteLLM proxy
-- `learn/28_production_agents.py` — Production patterns
-- `learn/29_memory_system.py` — Memory systems
+- `learn/production_agents/` — Production patterns
+- `learn/memory_system/` — Memory systems
+- `learn/zero_trust_security/` — Zero trust security
 
 ---
 

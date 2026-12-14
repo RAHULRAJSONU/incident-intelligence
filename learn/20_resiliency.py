@@ -37,11 +37,22 @@ from tenacity import (
 )
 import logging
 
-from incident_intelligence.config import get_settings
+try:
+    from learn._common import is_mock_mode, litellm_completion, print_primm_header
+except ModuleNotFoundError:
+    from _common import is_mock_mode, litellm_completion, print_primm_header
 
-settings = get_settings()
-API_KEY  = settings.groq_api_key.get_secret_value()
-MODEL    = f"groq/{settings.groq_model}"
+if is_mock_mode():
+    API_KEY = "mock-key"
+    MODEL = "groq/llama-3.3-70b-versatile"
+    FALLBACK_DEFAULT_MODEL = MODEL
+else:
+    from incident_intelligence.config import get_settings
+
+    settings = get_settings()
+    API_KEY = settings.groq_api_key.get_secret_value()
+    FALLBACK_DEFAULT_MODEL = f"groq/{settings.groq_model}"
+    MODEL = FALLBACK_DEFAULT_MODEL
 
 logging.basicConfig(level=logging.WARNING)
 log = logging.getLogger(__name__)
@@ -81,7 +92,7 @@ def call_llm_with_retry(messages: list[dict], max_tokens: int = 150) -> str:
     LLM call wrapped with retry logic.
     tenacity handles the wait and attempt counting automatically.
     """
-    response = litellm.completion(
+    response = litellm_completion(
         model=MODEL,
         messages=messages,
         api_key=API_KEY,
@@ -168,7 +179,7 @@ class CircuitBreaker:
 # ---------------------------------------------------------------------------
 
 FALLBACK_MODELS = [
-    f"groq/{settings.groq_model}",   # primary
+    FALLBACK_DEFAULT_MODEL,          # primary
     "groq/allam-2-7b",               # first fallback (cheaper, faster)
     # "openai/gpt-4o-mini",          # second fallback (different provider)
     # "bedrock/nova-micro",          # third fallback (AWS)
@@ -180,7 +191,7 @@ def call_with_fallback(messages: list[dict], max_tokens: int = 150) -> dict[str,
     for i, model in enumerate(FALLBACK_MODELS):
         try:
             t0 = time.perf_counter()
-            response = litellm.completion(
+            response = litellm_completion(
                 model=model,
                 messages=messages,
                 api_key=API_KEY,
@@ -245,6 +256,20 @@ def with_timeout(fn: Callable[[], Any], seconds: float) -> Any:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    print_primm_header(
+        title="20 — Resiliency (Retry+Jitter, Circuit Breaker, Fallback, Timeout)",
+        subgoals=[
+            "Retry transient 429/503 faults with exponential backoff + jitter",
+            "Fail fast via CircuitBreaker CLOSED -> OPEN -> HALF_OPEN state machine",
+            "Combine multi-model fallbacks with a hard wall-clock turn timeout",
+        ],
+        predict_questions=[
+            "After failure_threshold failures, why does Call 3 fail fast without running fn()?",
+            "Why must retries be combined with jitter AND a deadline timeout?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: deterministic resiliency walkthrough]\n")
     MESSAGES = [
         {"role": "system", "content": "You are a concise SRE assistant."},
         {"role": "user",   "content": "What is HikariCP in one sentence?"},
@@ -308,9 +333,9 @@ if __name__ == "__main__":
     # Simulated timeout
     try:
         def slow_fn():
-            time.sleep(5)
+            time.sleep(0.4)
             return "too slow"
-        with_timeout(slow_fn, seconds=1)
+        with_timeout(slow_fn, seconds=0.05)
     except TurnTimeout as e:
         print(f"  Simulated timeout caught: {e}")
 

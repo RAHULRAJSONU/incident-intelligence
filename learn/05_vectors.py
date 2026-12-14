@@ -7,9 +7,14 @@ using the local sentence-transformers embedder (no API key needed).
 Run: uv run python learn/05_vectors.py
 """
 
+from __future__ import annotations
+
 import numpy as np
 
-from incident_intelligence.embeddings.embedder import Embedder
+try:
+    from learn._common import deterministic_embed_texts, is_mock_mode, print_primm_header
+except ModuleNotFoundError:
+    from _common import deterministic_embed_texts, is_mock_mode, print_primm_header
 
 # ---------------------------------------------------------------------------
 # 1. EMBED A FEW INCIDENT SUMMARIES
@@ -49,10 +54,30 @@ def nearest_neighbour(
 
 
 def main() -> None:
-    embedder = Embedder()
+    print_primm_header(
+        title="05 — Vectors, Embeddings & Cosine Similarity",
+        subgoals=[
+            "Encode incident passages and queries into L2-normalized vectors",
+            "Score query-passage similarity with dot product (cosine)",
+            "Visualize pairwise similarity & 3D PCA projection",
+        ],
+        predict_questions=[
+            "For L2-normalized vectors, why is dot(a, b) equal to cosine_similarity(a, b)?",
+            "Which of the 4 passages will score highest for 'database connection pool problems'?",
+            "Why should the diagonal of passage_matrix @ passage_matrix.T equal 1.000?",
+        ],
+    )
+    if is_mock_mode():
+        print("[Offline --mock mode: using deterministic 384-d hash embeddings]\n")
+        passage_matrix = deterministic_embed_texts(PASSAGES)
+        embed_query = lambda q: deterministic_embed_texts([q])[0]
+    else:
+        from incident_intelligence.embeddings.embedder import Embedder
 
-    # Embed passages
-    passage_matrix: np.ndarray = embedder.embed_documents(PASSAGES)
+        embedder = Embedder()
+        passage_matrix = embedder.embed_documents(PASSAGES)
+        embed_query = embedder.embed_query
+
     print(f"Passage matrix shape: {passage_matrix.shape}")
     # → (4, 384) — 4 passages, 384 dimensions (MiniLM)
 
@@ -64,7 +89,7 @@ def main() -> None:
 
     # Nearest-neighbour lookup
     for query in QUERIES:
-        q_vec: np.ndarray = embedder.embed_query(query)
+        q_vec: np.ndarray = embed_query(query)
         results = nearest_neighbour(q_vec, passage_matrix, PASSAGES)
         print(f"Query: '{query}'")
         for score, passage in results:

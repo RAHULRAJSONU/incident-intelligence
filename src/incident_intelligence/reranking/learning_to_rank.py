@@ -8,9 +8,6 @@ multiple signals (BM25 score, vector similarity, etc.) using learned weights.
 from typing import Any
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
-
-from incident_intelligence.embeddings.embedder import Embedder
 
 
 class LearningToRankReranker:
@@ -26,8 +23,16 @@ class LearningToRankReranker:
     Uses learned weights to optimally combine these signals.
     """
 
-    def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2"):
-        self.embedder = Embedder(model_name)
+    def __init__(
+        self,
+        model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        embedder: Any = None,
+    ):
+        if embedder is None:
+            from incident_intelligence.embeddings.embedder import Embedder
+
+            embedder = Embedder(model_name)
+        self.embedder = embedder
         # Learned weights for each feature (initialized to equal weights)
         self.weights = {
             "bm25": 0.4,
